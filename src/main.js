@@ -38,6 +38,7 @@ function showError(message) {
   el.hidden = false;
   el.querySelector('p').textContent = message;
   document.getElementById('loading').hidden = true;
+  document.body.classList.add('failed');
 }
 
 function main() {

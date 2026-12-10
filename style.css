@@ -39,6 +39,9 @@ html, body {
   color: var(--muted);
 }
 #loading[hidden], #error[hidden] { display: none; }
+#error { z-index: 10; overflow: auto; }
+#error p { white-space: pre-wrap; }
+body.failed #panel { display: none; }
 #error h2 { color: var(--text); margin: 0 0 8px; }
 #error p { max-width: 460px; margin: 0 auto; }
 
