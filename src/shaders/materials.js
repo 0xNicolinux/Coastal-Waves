@@ -269,12 +269,14 @@ void material(vec2 uv, out vec3 col, out float h) {
   else if (u_layer == 6) telhado(uv, col, h);
   else if (u_layer == 7) madeira(uv, col, h);
   else if (u_layer == 8) casca(uv, col, h);
-  else tecido(uv, col, h);
+  else if (u_layer == 9) tecido(uv, col, h);
+  // muro de pedra: o mesmo desenho dos paralelepípedos, mais escuro
+  else { calcada(uv, col, h); col *= 0.8; }
 }
 
 // Força do relevo de cada material.
 float bumpStrength() {
-  float s[10] = float[10](2.5, 1.5, 3.0, 3.0, 2.5, 1.0, 3.0, 2.0, 4.0, 1.5);
+  float s[11] = float[11](2.5, 1.5, 3.0, 3.0, 2.5, 1.0, 3.0, 2.0, 4.0, 1.5, 3.0);
   return s[u_layer];
 }
 

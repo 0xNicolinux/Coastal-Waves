@@ -1,5 +1,5 @@
 // Texturas dos materiais: grama, areia, rocha, calçada, terra, reboco, telha,
-// madeira, casca e tecido. Cada uma tem cor e relevo (normal map).
+// madeira, casca, tecido e muro de pedra. Cada uma tem cor e relevo (normal map).
 //
 // Elas são desenhadas por código na placa de vídeo (ver shaders/materials.js)
 // na primeira visita e guardadas no navegador (IndexedDB). Nas visitas
@@ -7,18 +7,19 @@
 // o desenho de alguma textura mudar, para o jogo gerar tudo de novo.
 //
 // Fotos reais continuam opcionais: se a pasta assets/textures tiver um
-// manifest.json listando arquivos (ex.: "grama.jpg", "grama_normal.jpg"),
-// elas tomam o lugar da textura gerada daquele material.
+// manifest.json listando arquivos (ex.: "grama.jpg", "grama_normal.png"),
+// elas tomam o lugar da textura gerada daquele material. O mapa de relevo
+// deve estar no formato OpenGL (o "normal_gl" dos pacotes de texturas).
 
 import { Program, createFullscreenTriangle } from './gl.js';
 import { BAKE_VS, BAKE_FS } from './shaders/materials.js';
 
-export const TEXTURE_VERSION = 1;
+export const TEXTURE_VERSION = 2;
 
 export const MATERIALS = [
   'grama', // 0 chão de grama
   'areia', // 1 praia
-  'rocha', // 2 pedras, encostas e base do farol
+  'rocha', // 2 pedras e encostas
   'calcada', // 3 ruas de paralelepípedo
   'terra', // 4 trilha de terra
   'reboco', // 5 paredes das casas e da igreja
@@ -26,6 +27,7 @@ export const MATERIALS = [
   'madeira', // 7 cais e barcos
   'casca', // 8 troncos de árvores e coqueiros
   'tecido', // 9 velas das jangadas e roupas
+  'muro', // 10 muro de blocos de pedra (base do farol)
 ];
 
 export const TEXTURE_DIR = 'assets/textures/';
@@ -264,7 +266,11 @@ export class MaterialTextures {
       ctx.drawImage(img, 0, 0, this.size, this.size);
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, m[2] ? this.normal : this.color);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      // Fotos vêm com o topo na primeira linha; vira para o "para cima" da
+      // imagem ser +v, como nos mapas de relevo no formato OpenGL.
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, this.size, this.size, 1, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       count++;
     }
     if (count > 0) {

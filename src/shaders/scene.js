@@ -745,7 +745,12 @@ void main() {
     specAmount = 0.35;
     gloss = 60.0;
   } else if (v_mat == 6) {
-    if (texOn(2)) {
+    if (texOn(10)) {
+      // Base do farol: muro de blocos de pedra.
+      vec2 suv = planarUV(v_world, N) / 4.0;
+      albedo = texTint(10, suv, albedo);
+      N = perturbNormal(N, v_world, suv, texNormal(10, suv), 1.0);
+    } else if (texOn(2)) {
       vec2 suv = planarUV(v_world, N) / 2.0;
       albedo = texTint(2, suv, albedo);
       N = perturbNormal(N, v_world, suv, texNormal(2, suv), 1.0);
@@ -991,7 +996,7 @@ uniform int u_gridN;
 uniform float u_spacing;
 uniform float u_radius;
 uniform int u_texBits;
-uniform vec3 u_texAvg[10];
+uniform vec3 u_texAvg[11];
 out vec3 v_world;
 out vec3 v_normal;
 out vec3 v_color;

@@ -274,12 +274,12 @@ float seaHeight(vec2 xz) {
 
 // Fotos de materiais (pilhas de texturas) e mapa de relevo.
 // Camadas: 0 grama, 1 areia, 2 rocha, 3 calçada, 4 terra, 5 reboco,
-// 6 telhado, 7 madeira, 8 casca, 9 tecido (ver src/textures.js).
+// 6 telhado, 7 madeira, 8 casca, 9 tecido, 10 muro (ver src/textures.js).
 export const MATERIAL_TEXTURES = /* glsl */ `
 uniform highp sampler2DArray u_matColor;
 uniform highp sampler2DArray u_matNormal;
 uniform int u_texBits;
-uniform vec3 u_texAvg[10];
+uniform vec3 u_texAvg[11];
 
 bool texOn(int layer) { return (u_texBits & (1 << layer)) != 0; }
 bool normOn(int layer) { return (u_texBits & (1 << (layer + 16))) != 0; }
