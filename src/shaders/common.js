@@ -1,4 +1,6 @@
-// Trechos de GLSL compartilhados: ruído, céu, neblina, ondas na costa e tonemapping.
+// Trechos de GLSL compartilhados: ruído, céu, neblina, sombras e ondas na costa.
+// Todos os materiais trabalham em luz linear (HDR); a exposição, o brilho
+// (bloom), o tonemapping e o antisserrilhado ficam no pós-processo.
 
 export const NOISE = /* glsl */ `
 float hash12(vec2 p) {
@@ -10,6 +12,11 @@ float hash13(vec3 p3) {
   p3 = fract(p3 * 0.1031);
   p3 += dot(p3, p3.zyx + 31.32);
   return fract((p3.x + p3.y) * p3.z);
+}
+vec2 hash22(vec2 p) {
+  vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+  p3 += dot(p3, p3.yzx + 33.33);
+  return fract((p3.xx + p3.yz) * p3.zy);
 }
 float vnoise(vec2 p) {
   vec2 i = floor(p);
@@ -32,6 +39,17 @@ float fbm(vec2 p) {
   }
   return s;
 }
+float fbm3(vec2 p) {
+  float s = 0.0;
+  float a = 0.5;
+  mat2 r = mat2(0.8, -0.6, 0.6, 0.8);
+  for (int i = 0; i < 3; i++) {
+    s += a * vnoise(p);
+    p = r * p * 2.03 + 17.1;
+    a *= 0.5;
+  }
+  return s / 0.875;
+}
 `;
 
 // Uniforms de ambiente usados por todos os materiais.
@@ -41,12 +59,14 @@ uniform vec3 u_moonDir;     // direção para a lua
 uniform vec3 u_sunColor;    // cor e intensidade da luz direta
 uniform vec3 u_ambient;     // luz ambiente do céu
 uniform float u_dayFactor;  // 0 noite, 1 dia
+uniform float u_night;      // 0 de dia, 1 de noite (luzes acesas)
 uniform float u_storm;      // 0 tempo bom, 1 tempestade
+uniform float u_rain;       // 0 sem chuva, 1 chuva forte
 uniform float u_time;
 uniform float u_lightning;  // clarão de relâmpago
 uniform vec2 u_windDir;
+uniform float u_windSpeed;
 uniform vec3 u_cameraPos;
-uniform float u_exposure;
 uniform float u_fogDensity;
 uniform vec3 u_lampPos;      // lâmpada do farol
 uniform vec3 u_beamDir;      // direção horizontal do facho
@@ -102,7 +122,7 @@ vec3 skyColor(vec3 dir, float sunDisk) {
   // Sol
   float sd = dot(dir, u_sunDir);
   float sun = smoothstep(0.9996, 0.99985, sd) * sunDisk;
-  col += u_sunColor * sun * 12.0 * (1.0 - clouds);
+  col += u_sunColor * sun * 14.0 * (1.0 - clouds);
 
   // Nuvens iluminadas pelo sol (ou pela lua à noite)
   if (clouds > 0.0) {
@@ -121,16 +141,24 @@ vec3 skyColor(vec3 dir, float sunDisk) {
   return col;
 }
 
+vec3 fogColor(vec3 dir) {
+  vec3 fogCol = skyGradient(vec3(dir.x, 0.02, dir.z));
+  float lum = dot(fogCol, vec3(0.299, 0.587, 0.114));
+  fogCol = mix(fogCol, vec3(lum) * vec3(0.75, 0.8, 0.88), u_storm * 0.7);
+  // Na chuva a neblina fica mais clara e acinzentada (cortina de chuva ao longe).
+  fogCol = mix(fogCol, vec3(lum * 1.1) * vec3(0.8, 0.84, 0.9), u_rain * 0.35);
+  fogCol += vec3(0.6, 0.65, 0.8) * u_lightning * 0.4;
+  return fogCol;
+}
+
 vec3 applyFog(vec3 col, vec3 worldPos) {
   vec3 v = worldPos - u_cameraPos;
   float dist = length(v);
   vec3 dir = v / max(dist, 1e-4);
-  float fog = 1.0 - exp(-dist * u_fogDensity);
-  vec3 fogCol = skyGradient(vec3(dir.x, 0.02, dir.z));
-  float lum = dot(fogCol, vec3(0.299, 0.587, 0.114));
-  fogCol = mix(fogCol, vec3(lum) * vec3(0.75, 0.8, 0.88), u_storm * 0.7);
-  fogCol += vec3(0.6, 0.65, 0.8) * u_lightning * 0.4;
-  return mix(col, fogCol, fog);
+  // Neblina mais densa perto do mar (decai com a altura).
+  float heightFalloff = exp(-max(worldPos.y, 0.0) * 0.004);
+  float fog = 1.0 - exp(-dist * u_fogDensity * mix(0.6, 1.0, heightFalloff));
+  return mix(col, fogColor(dir), fog);
 }
 
 // Luz do farol: um facho que gira e ilumina o que estiver na frente dele.
@@ -146,12 +174,28 @@ vec3 lighthouseLight(vec3 worldPos, vec3 n) {
   float ndl = max(dot(n, -dir), 0.0) * 0.7 + 0.3;
   return vec3(1.0, 0.88, 0.62) * beam * falloff * ndl * u_beamPower * 2.5;
 }
+`;
 
-vec3 tonemap(vec3 c) {
-  c *= u_exposure;
-  // ACES (aproximação de Narkowicz)
-  c = clamp((c * (2.51 * c + 0.03)) / (c * (2.43 * c + 0.59) + 0.14), 0.0, 1.0);
-  return pow(c, vec3(1.0 / 2.2));
+// Sombras do sol a partir do mapa de profundidade, com filtro 3×3.
+export const SHADOW = /* glsl */ `
+uniform highp sampler2DShadow u_shadowMap;
+uniform mat4 u_lightViewProj;
+uniform float u_shadowOn;
+uniform float u_shadowSize;
+
+float sunShadow(vec3 p, vec3 n) {
+  if (u_shadowOn < 0.5) return 1.0;
+  vec4 lp = u_lightViewProj * vec4(p + n * 0.35, 1.0);
+  vec3 s = lp.xyz / lp.w * 0.5 + 0.5;
+  if (s.x <= 0.0 || s.y <= 0.0 || s.x >= 1.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
+  float texel = 1.0 / u_shadowSize;
+  float sum = 0.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      sum += texture(u_shadowMap, vec3(s.xy + vec2(float(i), float(j)) * texel * 1.25, s.z - 0.0004));
+    }
+  }
+  return sum / 9.0;
 }
 `;
 
@@ -196,5 +240,29 @@ vec4 shoreWave(vec2 xz, float t) {
   float foam = smoothstep(0.7, 0.98, s) * (1.0 - smoothstep(3.0, 26.0, d)) * set;
   foam += (1.0 - smoothstep(-3.0, 4.0, d)) * 0.6;
   return vec4(disp.x, h, disp.y, clamp(foam, 0.0, 1.0));
+}
+`;
+
+// Amostras das três escalas de ondas (FFT).
+export const OCEAN_SAMPLERS = /* glsl */ `
+uniform sampler2D u_disp0;
+uniform sampler2D u_disp1;
+uniform sampler2D u_disp2;
+uniform sampler2D u_deriv0;
+uniform sampler2D u_deriv1;
+uniform sampler2D u_deriv2;
+uniform vec3 u_lengths;
+uniform float u_waveScale;
+
+// Força do mar aberto: no raso ele perde força e as ondas da costa assumem.
+float openSea(float terrainHeight) {
+  return mix(0.25, 1.0, smoothstep(0.0, 14.0, max(-terrainHeight, 0.0)));
+}
+
+// Altura aproximada da superfície num ponto (para os barcos boiarem).
+float seaHeight(vec2 xz) {
+  vec4 ter = terrainSample(xz);
+  float h = texture(u_disp0, xz / u_lengths.x).y + texture(u_disp1, xz / u_lengths.y).y;
+  return h * u_waveScale * openSea(ter.r) + shoreWave(xz, u_time).y;
 }
 `;

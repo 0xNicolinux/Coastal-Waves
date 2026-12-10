@@ -1,19 +1,27 @@
-// Coastal Waves: junta a simulação do mar, a ilha, o farol, o céu e a interface.
+// Coastal Waves: junta a simulação do mar, a ilha, a vila, o farol, o céu,
+// a chuva e o pós-processamento, além da interface.
 
-import { createContext, Program, Mesh, createTexture, createFullscreenTriangle, gridGeometry } from './gl.js';
+import {
+  createContext, Program, Mesh, createTexture, createFullscreenTriangle, gridGeometry, createShadowMap,
+} from './gl.js';
 import { OceanFFT, defaultCascades } from './ocean-fft.js';
-import { generateIsland } from './island.js';
-import { lighthouseGeometry, beamGeometry } from './geometry.js';
+import { generateIsland, packTerrain } from './island.js';
+import { beamGeometry } from './geometry.js';
+import { buildProps } from './village.js';
 import { OrbitCamera } from './camera.js';
 import { OceanAudio } from './audio.js';
-import { clamp, lerp, smoothstep, vec3 } from './math.js';
+import { PostProcess } from './post.js';
+import { clamp, lerp, smoothstep, vec3, mat4, rng } from './math.js';
 import * as S from './shaders/scene.js';
 
 const QUALITY = {
-  baixa: { fft: 128, grid: 160, dpr: 1 },
-  media: { fft: 256, grid: 256, dpr: 1.5 },
-  alta: { fft: 256, grid: 384, dpr: 2 },
+  baixa: { fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000 },
+  media: { fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000 },
+  alta: { fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000 },
 };
+const MAX_RAIN = 20000;
+const TERRAIN_MESH_SIZE = 1800;
+const SHADOW_HALF = 650;
 
 const PRESETS = {
   manha: { hour: 8.5, wind: 7, storm: 0, windAngle: 200 },
@@ -58,33 +66,56 @@ function main() {
   const island = generateIsland();
   const terrainTex = createTexture(gl, {
     width: island.res, height: island.res, internalFormat: gl.RGBA16F, type: gl.FLOAT,
-    data: island.data, filter: gl.LINEAR, wrap: gl.CLAMP_TO_EDGE,
+    data: packTerrain(island), filter: gl.LINEAR, wrap: gl.CLAMP_TO_EDGE,
   });
+
+  const props = buildProps(island);
+  const groundMask = createTexture(gl, {
+    width: props.maskRes, height: props.maskRes, internalFormat: gl.RGBA8, type: gl.UNSIGNED_BYTE,
+    data: props.mask, filter: gl.LINEAR, wrap: gl.CLAMP_TO_EDGE,
+  });
+  if (caps.aniso) {
+    gl.texParameterf(gl.TEXTURE_2D, caps.aniso.ext.TEXTURE_MAX_ANISOTROPY_EXT, Math.min(4, caps.aniso.max));
+  }
 
   const progs = {
     sky: new Program(gl, S.SKY_VS, S.SKY_FS, 'céu'),
     ocean: new Program(gl, S.OCEAN_VS, S.OCEAN_FS, 'mar'),
     terrain: new Program(gl, S.TERRAIN_VS, S.TERRAIN_FS, 'ilha'),
-    lighthouse: new Program(gl, S.LIGHTHOUSE_VS, S.LIGHTHOUSE_FS, 'farol'),
+    props: new Program(gl, S.PROPS_VS, S.PROPS_FS, 'vila'),
+    terrainShadow: new Program(gl, S.TERRAIN_VS, S.DEPTH_FS, 'sombra da ilha'),
+    propsShadow: new Program(gl, S.PROPS_VS, S.DEPTH_FS, 'sombra da vila'),
     beam: new Program(gl, S.BEAM_VS, S.BEAM_FS, 'facho'),
     glow: new Program(gl, S.GLOW_VS, S.GLOW_FS, 'brilho'),
-    rain: new Program(gl, S.SKY_VS, S.RAIN_FS, 'chuva'),
+    rain: new Program(gl, S.RAIN_VS, S.RAIN_FS, 'chuva'),
   };
 
   const fullscreen = createFullscreenTriangle(gl);
-  const terrainMesh = new Mesh(gl, gridGeometry(320));
-  const lh = lighthouseGeometry();
-  const lighthouseMesh = new Mesh(gl, lh);
+  const propsMesh = new Mesh(gl, props.geometry);
   const beamMesh = new Mesh(gl, beamGeometry());
   const quad = (() => {
     const positions = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
     positions.size = 2;
     return new Mesh(gl, { positions, indices: new Uint16Array([0, 1, 2, 0, 2, 3]) });
   })();
-  const lampPos = [island.lighthouse[0], island.lighthouse[1] + lh.lampHeight, island.lighthouse[2]];
+  // Gotas de chuva: um traço (4 vértices) repetido milhares de vezes, cada um
+  // com uma posição aleatória dentro da caixa que acompanha a câmera.
+  const rainMesh = (() => {
+    const positions = new Float32Array([-1, 0, 1, 0, 1, 1, -1, 1]);
+    positions.size = 2;
+    const rand = rng(77);
+    const instances = new Float32Array(MAX_RAIN * 4);
+    for (let i = 0; i < instances.length; i++) instances[i] = rand();
+    return new Mesh(gl, { positions, instances, indices: new Uint16Array([0, 1, 2, 0, 2, 3]) });
+  })();
+  const lampPos = [island.lighthouse[0], island.lighthouse[1] + props.lampHeight, island.lighthouse[2]];
+
+  const post = new PostProcess(gl);
 
   let ocean = null;
   let oceanMesh = null;
+  let terrainMesh = null;
+  let shadowMap = null;
   let quality = null;
   function applyQuality(name) {
     quality = QUALITY[name];
@@ -92,6 +123,10 @@ function main() {
     ocean.choppy = settings.choppy;
     ocean.setWeather(weatherParams());
     oceanMesh = new Mesh(gl, gridGeometry(quality.grid));
+    terrainMesh = new Mesh(gl, gridGeometry(quality.terrain));
+    if (shadowMap) shadowMap.dispose();
+    shadowMap = createShadowMap(gl, quality.shadow);
+    shadowState.dirty = true;
     resize();
   }
 
@@ -104,10 +139,7 @@ function main() {
   }
 
   const camera = new OrbitCamera(canvas, {
-    target: [180, 0, -60],
-    distance: 720,
-    yaw: 2.35,
-    pitch: 0.16,
+    ...VIEWS.ilha(),
     groundAt: island.heightAt,
   });
 
@@ -115,12 +147,13 @@ function main() {
 
   function resize() {
     const dpr = Math.min(window.devicePixelRatio || 1, quality ? quality.dpr : 1);
-    const w = Math.floor(canvas.clientWidth * dpr);
-    const h = Math.floor(canvas.clientHeight * dpr);
+    const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
+    const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
+    post.resize(canvas.width, canvas.height);
   }
   window.addEventListener('resize', resize);
 
@@ -166,25 +199,44 @@ function main() {
 
     for (const i of [0, 1, 2]) ambient[i] += flicker * 0.4;
 
+    // Luzes das casas acendem ao anoitecer (e num dia escuro de tempestade).
+    const night = Math.max(1 - smoothstep(-0.1, 0.1, sy), storm * 0.6);
+    const rain = smoothstep(0.3, 0.85, storm);
+    const windAngle = (settings.windAngle * Math.PI) / 180;
+
     return {
       u_sunDir: sunDir,
       u_moonDir: moonDir,
       u_sunColor: sunColor,
       u_ambient: ambient,
       u_dayFactor: day,
+      u_night: night,
       u_storm: storm,
+      u_rain: rain,
       u_lightning: flicker,
-      u_windDir: [Math.cos((settings.windAngle * Math.PI) / 180), Math.sin((settings.windAngle * Math.PI) / 180)],
-      u_exposure: lerp(3.2, 1.0, day) * (1 + storm * 0.35),
-      u_fogDensity: 0.00011 + storm * 0.0009,
+      u_windDir: [Math.cos(windAngle), Math.sin(windAngle)],
+      u_windSpeed: settings.wind + storm * 6,
+      u_fogDensity: 0.00011 + storm * 0.0009 + rain * 0.0006,
       u_lampPos: lampPos,
       u_beamDir: [Math.cos(beamAngle), 0, -Math.sin(beamAngle)],
       u_beamPower: beamPower,
       u_shoreAmp: (0.25 + settings.wind * 0.035 + storm * 0.7) * settings.waveScale,
       u_terrainData: terrainTex,
       u_terrainExtent: island.extent,
+      u_groundMask: groundMask,
       beamAngle,
+      exposure: lerp(3.2, 1.0, day) * (1 + storm * 0.35),
     };
+  }
+
+  // Câmera do sol para o mapa de sombras: olha a ilha de cima, na direção da luz.
+  const shadowState = { dirty: true, frame: 0, sun: [0, 0, 0], viewProj: null };
+  function lightMatrix(sunDir) {
+    const eye = vec3.scale(sunDir, 1000);
+    const up = Math.abs(sunDir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
+    const view = mat4.lookAt(eye, [0, 0, 0], up);
+    const proj = mat4.ortho(-SHADOW_HALF, SHADOW_HALF, -SHADOW_HALF, SHADOW_HALF, 300, 1700);
+    return mat4.multiply(proj, view);
   }
 
   // ------------------------------------------------------------ interface
@@ -196,7 +248,7 @@ function main() {
       if (on) await audio.start();
       else audio.stop();
     },
-    onView: (view) => camera.flyTo(VIEWS[view](island, lampPos)),
+    onView: (view) => camera.flyTo(VIEWS[view](island, lampPos, props)),
   });
 
   applyQuality(settings.quality);
@@ -237,16 +289,60 @@ function main() {
       height: camera.eye[1],
     });
 
+    const tex = ocean.textures();
+    const oceanTextures = {
+      u_disp0: tex[0].disp, u_disp1: tex[1].disp, u_disp2: tex[2].disp,
+      u_deriv0: tex[0].deriv, u_deriv1: tex[1].deriv, u_deriv2: tex[2].deriv,
+      u_lengths: [tex[0].length, tex[1].length, tex[2].length],
+      u_waveScale: settings.waveScale,
+    };
+
+    // ---------------------------------------------------------- sombras do sol
+    const sunUp = env.u_sunDir[1] > 0.02;
+    if (sunUp) {
+      const moved = vec3.dot(env.u_sunDir, shadowState.sun) < 0.999995;
+      shadowState.frame++;
+      const periodic = quality.shadowEvery > 0 && shadowState.frame % quality.shadowEvery === 0;
+      if (moved || periodic || shadowState.dirty) {
+        shadowState.sun = env.u_sunDir;
+        shadowState.viewProj = lightMatrix(env.u_sunDir);
+        shadowState.dirty = false;
+        gl.bindFramebuffer(gl.FRAMEBUFFER, shadowMap.fb);
+        gl.viewport(0, 0, shadowMap.size, shadowMap.size);
+        gl.disable(gl.BLEND);
+        gl.enable(gl.DEPTH_TEST);
+        gl.depthFunc(gl.LESS);
+        gl.depthMask(true);
+        gl.clear(gl.DEPTH_BUFFER_BIT);
+        gl.enable(gl.POLYGON_OFFSET_FILL);
+        gl.polygonOffset(1.5, 3.0);
+        const shadowCommon = { ...env, ...oceanTextures, u_time: time, u_cameraPos: camera.eye, u_viewProj: shadowState.viewProj };
+        progs.terrainShadow.use().set({ ...shadowCommon, u_meshSize: TERRAIN_MESH_SIZE });
+        terrainMesh.draw();
+        progs.propsShadow.use().set(shadowCommon);
+        propsMesh.draw();
+        gl.disable(gl.POLYGON_OFFSET_FILL);
+      }
+    }
+
     const common = {
       ...env,
       u_time: time,
       u_cameraPos: camera.eye,
       u_viewProj: camera.viewProj,
+      u_resolution: [canvas.width, canvas.height],
+      u_shadowMap: shadowMap.tex,
+      u_lightViewProj: shadowState.viewProj || camera.viewProj,
+      u_shadowOn: sunUp && shadowState.viewProj ? 1 : 0,
+      u_shadowSize: shadowMap.size,
     };
 
-    gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-    gl.viewport(0, 0, canvas.width, canvas.height);
-    gl.clearColor(0, 0, 0, 1);
+    // ---------------------------------------------------------- cena em HDR
+    const target = post.sceneTarget;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+    gl.viewport(0, 0, target.width, target.height);
+    gl.clearColor(0, 0, 0, S.SKY_DISTANCE);
+    gl.depthMask(true);
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
 
     // Céu
@@ -256,60 +352,70 @@ function main() {
     progs.sky.use().set({ ...common, u_invViewProj: camera.invViewProj });
     fullscreen.draw();
 
-    // Ilha e farol
+    // Ilha, vila, farol, barcos e plantas
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
     gl.depthMask(true);
-    progs.terrain.use().set({ ...common, u_meshSize: 1400 });
+    progs.terrain.use().set({ ...common, u_meshSize: TERRAIN_MESH_SIZE });
     terrainMesh.draw();
-    progs.lighthouse.use().set({ ...common, u_origin: island.lighthouse });
-    lighthouseMesh.draw();
+    progs.props.use().set({ ...common, ...oceanTextures });
+    propsMesh.draw();
 
-    // Mar
-    const tex = ocean.textures();
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    // O mar precisa enxergar o que já foi desenhado (fundo, reflexos).
+    post.copyScene();
     progs.ocean.use().set({
       ...common,
-      u_disp0: tex[0].disp, u_disp1: tex[1].disp, u_disp2: tex[2].disp,
-      u_deriv0: tex[0].deriv, u_deriv1: tex[1].deriv, u_deriv2: tex[2].deriv,
-      u_lengths: [tex[0].length, tex[1].length, tex[2].length],
-      u_waveScale: settings.waveScale,
+      ...oceanTextures,
+      u_scene: post.sceneCopy,
+      u_ssrSteps: quality.ssr,
       u_gridNear: quality.grid >= 300 ? 55 : 70,
       u_gridFar: 9000,
       u_gridRes: quality.grid,
     });
     oceanMesh.draw();
 
-    // Facho e brilho do farol
+    // Facho e brilho do farol (somam luz e mantêm a distância guardada no alfa).
+    gl.enable(gl.BLEND);
+    gl.depthMask(false);
     if (env.u_beamPower > 0.01) {
-      gl.blendFunc(gl.ONE, gl.ONE);
-      gl.depthMask(false);
+      gl.blendFuncSeparate(gl.ONE, gl.ONE, gl.ZERO, gl.ONE);
       progs.beam.use().set({
         u_viewProj: camera.viewProj, u_origin: lampPos, u_angle: env.beamAngle,
-        u_cameraPos: camera.eye, u_beamPower: env.u_beamPower, u_storm: env.u_storm,
-        u_exposure: env.u_exposure,
+        u_cameraPos: camera.eye, u_beamPower: env.u_beamPower, u_storm: env.u_storm, u_rain: env.u_rain,
       });
       beamMesh.draw();
       progs.glow.use().set({
         u_view: camera.view, u_proj: camera.proj, u_origin: lampPos, u_size: 9,
-        u_power: env.u_beamPower * 1.2,
+        u_power: env.u_beamPower * 6,
       });
       quad.draw();
     }
 
     // Chuva
-    if (settings.storm > 0.3) {
-      gl.disable(gl.DEPTH_TEST);
-      gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-      progs.rain.use().set({
-        u_resolution: [canvas.width, canvas.height], u_time: time,
-        u_rain: smoothstep(0.3, 1, settings.storm), u_lightning: env.u_lightning,
-      });
-      fullscreen.draw();
+    const drops = Math.floor(quality.rain * env.u_rain);
+    if (drops > 0) {
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      progs.rain.use().set({ ...common, u_projScale: camera.proj[5] });
+      rainMesh.draw(drops);
     }
-    gl.depthMask(true);
     gl.disable(gl.BLEND);
+    gl.depthMask(true);
+
+    // ---------------------------------------------------------- imagem final
+    const night = env.u_night;
+    const storm = settings.storm;
+    post.render({
+      exposure: env.exposure,
+      bloomThreshold: 1.0,
+      bloomStrength: 0.05 + 0.08 * night + 0.03 * storm,
+      saturation: lerp(1.08, 0.78, storm) * lerp(1.0, 0.85, night * (1 - storm)),
+      contrast: lerp(1.06, 1.02, storm),
+      tint: [lerp(1.02, 0.93, night), 1.0, lerp(0.97, 1.08, night)],
+      vignette: 0.28,
+      time,
+      lightning: env.u_lightning,
+      fxaa: true,
+    });
 
     requestAnimationFrame(frame);
   }
@@ -318,17 +424,22 @@ function main() {
 
 // Pontos de vista prontos.
 const VIEWS = {
-  ilha: () => ({ target: [100, 0, -20], distance: 900, yaw: 2.2, pitch: 0.32 }),
+  ilha: () => ({ target: [60, 0, 40], distance: 1050, yaw: 0.95, pitch: 0.3 }),
+  vila: (island, lamp, props) => {
+    const [x, z] = props.villageCenter;
+    // Olha a vila do mar, de frente para a enseada.
+    const yaw = Math.atan2(Math.cos(props.villageAngle), Math.sin(props.villageAngle));
+    return { target: [x, 0, z], distance: 150, yaw, pitch: 0.2 };
+  },
   praia: (island) => {
     // procura um trecho de praia a oeste da ilha
     let x = -150;
-    while (x > -600 && island.heightAt(x, 40) > 0.5) x -= 5;
-    return { target: [x + 10, 0, 40], distance: 60, yaw: -1.3, pitch: 0.08 };
+    while (x > -800 && island.heightAt(x, 40) > 0.5) x -= 5;
+    return { target: [x + 12, 0, 40], distance: 60, yaw: -1.35, pitch: 0.08 };
   },
-  farol: (island, lamp) => ({ target: [lamp[0], 0, lamp[2]], distance: 160, yaw: 1.2, pitch: 0.25 }),
-  marAberto: () => ({ target: [900, 0, 700], distance: 120, yaw: 0.6, pitch: 0.06 }),
+  farol: (island, lamp) => ({ target: [lamp[0], 0, lamp[2]], distance: 170, yaw: 1.75, pitch: 0.22 }),
+  marAberto: () => ({ target: [1100, 0, 900], distance: 120, yaw: 0.6, pitch: 0.06 }),
 };
-
 function debounce(fn, ms) {
   let t = null;
   return (...args) => {

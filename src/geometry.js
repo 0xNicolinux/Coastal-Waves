@@ -1,24 +1,104 @@
-// Geometria do farol, da casa do faroleiro e do facho de luz, montada por código.
+// Montagem de geometria por código: um construtor de triângulos com cor e
+// material por vértice, o farol e o facho de luz.
 
-// Materiais (atributo a_extra):
-// 0 torre listrada, 1 galeria escura, 2 vidro da lanterna, 3 cúpula vermelha,
-// 4 parede da casa, 5 telhado, 6 base de pedra
-export const MATERIAL = { TOWER: 0, METAL: 1, GLASS: 2, DOME: 3, WALL: 4, ROOF: 5, STONE: 6 };
+// Materiais (primeiro valor do atributo a_extra). Os outros três valores são
+// coordenadas de textura (u, v) e um número livre (semente, fase etc.).
+export const MAT = {
+  PLAIN: 0, // cor lisa
+  WALL: 1, // parede com janelas, porta e rodapé
+  ROOF: 2, // telhado de telha de barro
+  TOWER: 3, // torre do farol, listrada
+  LAMP: 4, // vidro da lanterna, acende à noite
+  METAL: 5,
+  STONE: 6,
+  WOOD: 7, // tábuas
+  LEAF: 8, // folha de coqueiro, balança com o vento
+  BARK: 9, // tronco
+  HULL: 10, // casco de barco, balança na água
+  CANOPY: 11, // copa de árvore
+};
 
-class Builder {
+export class Builder {
   constructor() {
     this.p = [];
     this.n = [];
-    this.m = [];
+    this.c = [];
+    this.e = [];
+    this.color = [0.8, 0.8, 0.8];
+    this.aux = 0;
+    // Transformação atual: rotação em Y, escala uniforme e translação.
+    this.cos = 1;
+    this.sin = 0;
+    this.scale = 1;
+    this.tx = 0;
+    this.ty = 0;
+    this.tz = 0;
   }
 
-  tri(a, b, c, na, nb, nc, mat) {
-    this.p.push(...a, ...b, ...c);
-    this.n.push(...na, ...nb, ...nc);
-    this.m.push(mat, mat, mat);
+  setTransform(x = 0, y = 0, z = 0, angle = 0, scale = 1) {
+    this.tx = x;
+    this.ty = y;
+    this.tz = z;
+    this.cos = Math.cos(angle);
+    this.sin = Math.sin(angle);
+    this.scale = scale;
+    return this;
   }
 
-  // Tronco de cone com normais suaves (r0 embaixo, r1 em cima).
+  // Rotação em Y: (x, z) -> (x cos - z sin, x sin + z cos)
+  xf(p) {
+    const s = this.scale;
+    return [
+      this.tx + (p[0] * this.cos - p[2] * this.sin) * s,
+      this.ty + p[1] * s,
+      this.tz + (p[0] * this.sin + p[2] * this.cos) * s,
+    ];
+  }
+
+  xn(n) {
+    return [n[0] * this.cos - n[2] * this.sin, n[1], n[0] * this.sin + n[2] * this.cos];
+  }
+
+  vertex(p, n, mat, u = 0, v = 0) {
+    const q = this.xf(p);
+    const m = this.xn(n);
+    this.p.push(q[0], q[1], q[2]);
+    this.n.push(m[0], m[1], m[2]);
+    this.c.push(this.color[0], this.color[1], this.color[2]);
+    this.e.push(mat, u, v, this.aux);
+  }
+
+  // Triângulo com normais por vértice e uv opcionais ([u, v] por vértice).
+  tri(a, b, c, na, nb, nc, mat, ua = [0, 0], ub = [0, 0], uc = [0, 0]) {
+    this.vertex(a, na, mat, ua[0], ua[1]);
+    this.vertex(b, nb, mat, ub[0], ub[1]);
+    this.vertex(c, nc, mat, uc[0], uc[1]);
+  }
+
+  // Quadrilátero plano a-b-c-d; a normal é (d - a) × (b - a). uv em metros.
+  quad(a, b, c, d, mat, uv = null) {
+    const nn = norm(cross(sub(d, a), sub(b, a)));
+    const t = uv || [[0, 0], [1, 0], [1, 1], [0, 1]];
+    this.tri(a, b, c, nn, nn, nn, mat, t[0], t[1], t[2]);
+    this.tri(a, c, d, nn, nn, nn, mat, t[0], t[2], t[3]);
+  }
+
+  // Caixa com uv em metros: u ao longo da face, v na altura a partir de vBase.
+  box(x0, y0, z0, x1, y1, z1, mat, { vBase = y0, top = true, bottom = false } = {}) {
+    const v0 = y0 - vBase;
+    const v1 = y1 - vBase;
+    const w = x1 - x0;
+    const d = z1 - z0;
+    // frente (+z), direita (+x), fundos (-z), esquerda (-x)
+    this.quad([x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1], mat, [[0, v0], [w, v0], [w, v1], [0, v1]]);
+    this.quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], mat, [[0, v0], [d, v0], [d, v1], [0, v1]]);
+    this.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], mat, [[0, v0], [w, v0], [w, v1], [0, v1]]);
+    this.quad([x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1], mat, [[0, v0], [d, v0], [d, v1], [0, v1]]);
+    if (top) this.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], mat, [[0, 0], [w, 0], [w, d], [0, d]]);
+    if (bottom) this.quad([x0, y0, z0], [x0, y0, z1], [x1, y0, z1], [x1, y0, z0], mat);
+  }
+
+  // Tronco de cone com normais suaves (r0 embaixo, r1 em cima). v = altura.
   frustum(cx, cz, y0, y1, r0, r1, seg, mat, capTop = false) {
     const slope = (r0 - r1) / (y1 - y0);
     for (let i = 0; i < seg; i++) {
@@ -27,14 +107,16 @@ class Builder {
       const c0 = Math.cos(a0), s0 = Math.sin(a0), c1 = Math.cos(a1), s1 = Math.sin(a1);
       const n0 = norm([c0, slope, s0]);
       const n1 = norm([c1, slope, s1]);
+      const u0 = (i / seg) * Math.PI * 2 * r0;
+      const u1 = ((i + 1) / seg) * Math.PI * 2 * r0;
       const b0 = [cx + c0 * r0, y0, cz + s0 * r0];
       const b1 = [cx + c1 * r0, y0, cz + s1 * r0];
       const t0 = [cx + c0 * r1, y1, cz + s0 * r1];
       const t1 = [cx + c1 * r1, y1, cz + s1 * r1];
-      this.tri(b0, t0, b1, n0, n0, n1, mat);
-      this.tri(b1, t0, t1, n1, n0, n1, mat);
+      this.tri(b0, t0, b1, n0, n0, n1, mat, [u0, y0], [u0, y1], [u1, y0]);
+      this.tri(b1, t0, t1, n1, n0, n1, mat, [u1, y0], [u0, y1], [u1, y1]);
       if (capTop) {
-        this.tri([cx, y1, cz], t1, t0, [0, 1, 0], [0, 1, 0], [0, 1, 0], mat);
+        this.tri([cx, y1, cz], t1, t0, [0, 1, 0], [0, 1, 0], [0, 1, 0], mat, [0, y1], [0, y1], [0, y1]);
       }
     }
   }
@@ -46,8 +128,8 @@ class Builder {
       const p0 = [cx + Math.cos(a0) * r, y, cz + Math.sin(a0) * r];
       const p1 = [cx + Math.cos(a1) * r, y, cz + Math.sin(a1) * r];
       const nn = down ? [0, -1, 0] : [0, 1, 0];
-      if (down) this.tri([cx, y, cz], p0, p1, nn, nn, nn, mat);
-      else this.tri([cx, y, cz], p1, p0, nn, nn, nn, mat);
+      if (down) this.tri([cx, y, cz], p0, p1, nn, nn, nn, mat, [0, y], [0, y], [0, y]);
+      else this.tri([cx, y, cz], p1, p0, nn, nn, nn, mat, [0, y], [0, y], [0, y]);
     }
   }
 
@@ -60,80 +142,129 @@ class Builder {
         const a1 = ((i + 1) / seg) * Math.PI * 2;
         const pt = (a, v) => [Math.cos(a) * Math.cos(v), Math.sin(v), Math.sin(a) * Math.cos(v)];
         const n00 = pt(a0, v0), n10 = pt(a1, v0), n01 = pt(a0, v1), n11 = pt(a1, v1);
-        const P = (n) => [cx + n[0] * r, cy + n[1] * r, cz + n[2] * r];
-        this.tri(P(n00), P(n01), P(n10), n00, n01, n10, mat);
-        this.tri(P(n10), P(n01), P(n11), n10, n01, n11, mat);
+        const P = (nn) => [cx + nn[0] * r, cy + nn[1] * r, cz + nn[2] * r];
+        const V = (nn) => [0, cy + nn[1] * r];
+        this.tri(P(n00), P(n01), P(n10), n00, n01, n10, mat, V(n00), V(n01), V(n10));
+        this.tri(P(n10), P(n01), P(n11), n10, n01, n11, mat, V(n10), V(n01), V(n11));
       }
     }
   }
 
-  box(x0, y0, z0, x1, y1, z1, mat) {
-    const faces = [
-      [[1, 0, 0], [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]]],
-      [[-1, 0, 0], [[x0, y0, z1], [x0, y1, z1], [x0, y1, z0], [x0, y0, z0]]],
-      [[0, 0, 1], [[x1, y0, z1], [x1, y1, z1], [x0, y1, z1], [x0, y0, z1]]],
-      [[0, 0, -1], [[x0, y0, z0], [x0, y1, z0], [x1, y1, z0], [x1, y0, z0]]],
-    ];
-    for (const [nn, q] of faces) {
-      this.tri(q[0], q[1], q[2], nn, nn, nn, mat);
-      this.tri(q[0], q[2], q[3], nn, nn, nn, mat);
-    }
-  }
-
-  // Telhado de duas águas ao longo do eixo X.
-  gable(x0, x1, z0, z1, y, peak, mat) {
+  // Telhado de duas águas ao longo do eixo X, com beiral. As empenas usam
+  // wallMat; as águas usam o material de telhado com uv (ao longo, subindo).
+  gable(x0, x1, z0, z1, y, peak, overhang, wallMat, vBase, wallColor, roofColor) {
     const zm = (z0 + z1) / 2;
-    const n0 = norm([0, zm - z0, -peak]);
-    const n1 = norm([0, z1 - zm, peak]);
+    const half = (z1 - z0) / 2;
+    const slopeLen = Math.hypot(half + overhang, peak + overhang * (peak / half));
+    // Empenas (triângulos de parede).
+    const saved = this.color;
+    this.color = wallColor;
     const top0 = [x0, y + peak, zm];
     const top1 = [x1, y + peak, zm];
-    this.tri([x0, y, z0], top0, [x1, y, z0], n0, n0, n0, mat);
-    this.tri([x1, y, z0], top0, top1, n0, n0, n0, mat);
-    this.tri([x1, y, z1], top1, [x0, y, z1], n1, n1, n1, mat);
-    this.tri([x0, y, z1], top1, top0, n1, n1, n1, mat);
-    // empenas
-    this.tri([x0, y, z1], top0, [x0, y, z0], [-1, 0, 0], [-1, 0, 0], [-1, 0, 0], mat - 1);
-    this.tri([x1, y, z0], top1, [x1, y, z1], [1, 0, 0], [1, 0, 0], [1, 0, 0], mat - 1);
+    const vb = y - vBase;
+    this.tri([x0, y, z1], top0, [x0, y, z0], [-1, 0, 0], [-1, 0, 0], [-1, 0, 0], wallMat,
+      [z1 - z0, vb], [half, vb + peak], [0, vb]);
+    this.tri([x1, y, z0], top1, [x1, y, z1], [1, 0, 0], [1, 0, 0], [1, 0, 0], wallMat,
+      [0, vb], [half, vb + peak], [z1 - z0, vb]);
+    // Águas do telhado, com beiral.
+    this.color = roofColor;
+    const drop = overhang * (peak / half);
+    const ex0 = x0 - overhang;
+    const ex1 = x1 + overhang;
+    const ridge0 = [ex0, y + peak, zm];
+    const ridge1 = [ex1, y + peak, zm];
+    const eaveF0 = [ex0, y - drop, z0 - overhang];
+    const eaveF1 = [ex1, y - drop, z0 - overhang];
+    const eaveB0 = [ex0, y - drop, z1 + overhang];
+    const eaveB1 = [ex1, y - drop, z1 + overhang];
+    const L = ex1 - ex0;
+    this.quad(eaveF0, eaveF1, ridge1, ridge0, MAT.ROOF, [[0, 0], [L, 0], [L, slopeLen], [0, slopeLen]]);
+    this.quad(eaveB1, eaveB0, ridge0, ridge1, MAT.ROOF, [[0, 0], [L, 0], [L, slopeLen], [0, slopeLen]]);
+    // Parte de baixo do beiral, para não ver através do telhado.
+    this.quad(eaveF1, eaveF0, [ex0, y - drop + 0.05, z0], [ex1, y - drop + 0.05, z0], MAT.WOOD);
+    this.quad(eaveB0, eaveB1, [ex1, y - drop + 0.05, z1], [ex0, y - drop + 0.05, z1], MAT.WOOD);
+    this.color = saved;
+  }
+
+  // Telhado de quatro águas em pirâmide (torres e casas pequenas).
+  pyramid(x0, x1, z0, z1, y, peak, overhang) {
+    const cx = (x0 + x1) / 2;
+    const cz = (z0 + z1) / 2;
+    const top = [cx, y + peak, cz];
+    const a = [x0 - overhang, y, z0 - overhang];
+    const b = [x1 + overhang, y, z0 - overhang];
+    const c = [x1 + overhang, y, z1 + overhang];
+    const d = [x0 - overhang, y, z1 + overhang];
+    const side = (p, q) => {
+      const n = norm(cross(sub(q, p), sub(top, p)));
+      const len = Math.hypot(q[0] - p[0], q[2] - p[2]);
+      const h = Math.hypot(peak, (z1 - z0) / 2 + overhang);
+      this.tri(p, q, top, n, n, n, MAT.ROOF, [0, 0], [len, 0], [len / 2, h]);
+    };
+    side(b, a);
+    side(c, b);
+    side(d, c);
+    side(a, d);
   }
 
   build() {
     const positions = new Float32Array(this.p);
     const normals = new Float32Array(this.n);
-    const extras = new Float32Array(this.m);
-    extras.size = 1;
-    return { positions, normals, extras };
+    const colors = new Float32Array(this.c);
+    const extras = new Float32Array(this.e);
+    extras.size = 4;
+    return { positions, normals, colors, extras };
   }
 }
 
-function norm(v) {
+export function norm(v) {
   const l = Math.hypot(v[0], v[1], v[2]) || 1;
   return [v[0] / l, v[1] / l, v[2] / l];
 }
+export const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+export const cross = (a, b) => [
+  a[1] * b[2] - a[2] * b[1],
+  a[2] * b[0] - a[0] * b[2],
+  a[0] * b[1] - a[1] * b[0],
+];
 
-// Farol com origem na base da torre. Retorna também a altura da lâmpada.
-export function lighthouseGeometry() {
-  const b = new Builder();
-  const seg = 28;
-  b.frustum(0, 0, -6, 1.2, 6.2, 5.6, seg, MATERIAL.STONE, true);
-  b.frustum(0, 0, 1.2, 24, 4.4, 2.9, seg, MATERIAL.TOWER);
-  b.disk(0, 0, 24, 4.1, seg, MATERIAL.METAL, true);
-  b.frustum(0, 0, 24, 24.5, 4.1, 4.1, seg, MATERIAL.METAL, true);
-  // grade da galeria
-  b.frustum(0, 0, 24.5, 25.5, 4.0, 4.0, seg, MATERIAL.METAL);
-  b.frustum(0, 0, 24.5, 25.5, 3.9, 3.9, seg, MATERIAL.METAL);
-  b.frustum(0, 0, 24.5, 25.2, 2.6, 2.6, seg, MATERIAL.METAL);
-  b.frustum(0, 0, 25.2, 28.4, 2.4, 2.4, seg, MATERIAL.GLASS);
-  b.frustum(0, 0, 28.4, 28.8, 2.8, 2.8, seg, MATERIAL.METAL, true);
-  b.dome(0, 28.8, 0, 2.5, seg, 6, MATERIAL.DOME);
-  b.frustum(0, 0, 31.2, 32.4, 0.25, 0.05, 8, MATERIAL.METAL);
+// Farol e casa do faroleiro, com a base em (x, y, z). Retorna a altura da lâmpada.
+export function addLighthouse(b, x, y, z) {
+  b.setTransform(x, y, z, 0.4);
+  b.aux = 0;
+  const seg = 32;
+  b.color = [0.55, 0.53, 0.5];
+  b.frustum(0, 0, -6, 1.2, 6.2, 5.6, seg, MAT.STONE, true);
+  b.color = [0.92, 0.92, 0.88];
+  b.frustum(0, 0, 1.2, 24, 4.4, 2.9, seg, MAT.TOWER);
+  b.color = [0.07, 0.08, 0.09];
+  b.disk(0, 0, 24, 4.1, seg, MAT.METAL, true);
+  b.frustum(0, 0, 24, 24.5, 4.1, 4.1, seg, MAT.METAL, true);
+  // Grade da galeria: postes finos e corrimão.
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    b.frustum(Math.cos(a) * 3.95, Math.sin(a) * 3.95, 24.5, 25.6, 0.05, 0.05, 4, MAT.METAL);
+  }
+  b.frustum(0, 0, 25.5, 25.65, 4.0, 4.0, seg, MAT.METAL);
+  b.frustum(0, 0, 24.5, 25.2, 2.6, 2.6, seg, MAT.METAL);
+  b.color = [0.06, 0.08, 0.09];
+  b.frustum(0, 0, 25.2, 28.4, 2.4, 2.4, seg, MAT.LAMP);
+  b.color = [0.07, 0.08, 0.09];
+  b.frustum(0, 0, 28.4, 28.8, 2.8, 2.8, seg, MAT.METAL, true);
+  b.color = [0.55, 0.07, 0.05];
+  b.dome(0, 28.8, 0, 2.5, seg, 8, MAT.METAL);
+  b.color = [0.07, 0.08, 0.09];
+  b.frustum(0, 0, 31.2, 32.4, 0.25, 0.05, 8, MAT.METAL);
 
-  // Casa do faroleiro ao lado.
-  const hx = 9;
-  const hz = -3;
-  b.box(hx - 4, -5, hz - 3.5, hx + 5, 3.8, hz + 3.5, MATERIAL.WALL);
-  b.gable(hx - 4.4, hx + 5.4, hz - 3.9, hz + 3.9, 3.8, 2.6, MATERIAL.ROOF);
-
-  return { ...b.build(), lampHeight: 26.8 };
+  // Casa do faroleiro.
+  const wall = [0.93, 0.91, 0.84];
+  const roof = [0.62, 0.25, 0.14];
+  b.color = wall;
+  b.aux = 0.37;
+  b.box(5, -5, -3.5, 14, 3.4, 3.5, MAT.WALL, { vBase: 0, top: false });
+  b.gable(5, 14, -3.5, 3.5, 3.4, 2.4, 0.5, MAT.WALL, 0, wall, roof);
+  b.setTransform();
+  return 26.8;
 }
 
 // Dois cones opostos que formam o facho. Atributo extra: 0 no vértice, 1 na ponta.

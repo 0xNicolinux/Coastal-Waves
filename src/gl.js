@@ -2,9 +2,11 @@
 
 export function createContext(canvas) {
   const gl = canvas.getContext('webgl2', {
-    antialias: true,
+    // A cena é desenhada numa textura HDR e suavizada no pós-processo,
+    // então a tela final não precisa de profundidade nem de antisserrilhado.
+    antialias: false,
     alpha: false,
-    depth: true,
+    depth: false,
     powerPreference: 'high-performance',
   });
   if (!gl) return null;
@@ -53,6 +55,8 @@ export class Program {
     gl.bindAttribLocation(program, 0, 'a_position');
     gl.bindAttribLocation(program, 1, 'a_normal');
     gl.bindAttribLocation(program, 2, 'a_extra');
+    gl.bindAttribLocation(program, 3, 'a_color');
+    gl.bindAttribLocation(program, 4, 'a_instance');
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(program);
@@ -95,11 +99,12 @@ export class Program {
         case gl.INT:
         case gl.BOOL: gl.uniform1i(u.loc, v); break;
         case gl.SAMPLER_2D:
+        case gl.SAMPLER_2D_SHADOW:
         case gl.SAMPLER_3D:
         case gl.SAMPLER_2D_ARRAY: {
           const unit = this.nextUnit++;
           gl.activeTexture(gl.TEXTURE0 + unit);
-          gl.bindTexture(u.type === gl.SAMPLER_2D ? gl.TEXTURE_2D : gl.TEXTURE_2D_ARRAY, v);
+          gl.bindTexture(u.type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, v);
           gl.uniform1i(u.loc, unit);
           break;
         }
@@ -148,23 +153,35 @@ export function createFramebuffer(gl, textures) {
   return fb;
 }
 
-// Malha indexada com atributos intercalados opcionais.
+// Malha indexada com atributos opcionais. Atributos: posição (0), normal (1),
+// extra (2), cor (3) e, para instâncias, um vec4 por instância (4).
 export class Mesh {
-  constructor(gl, { positions, normals = null, extras = null, indices, mode = gl.TRIANGLES }) {
+  constructor(gl, {
+    positions, normals = null, extras = null, colors = null,
+    instances = null, indices = null, mode = gl.TRIANGLES,
+  }) {
     this.gl = gl;
     this.mode = mode;
     this.vao = gl.createVertexArray();
     gl.bindVertexArray(this.vao);
-    const attrib = (loc, data, size) => {
+    const attrib = (loc, data, size, divisor = 0) => {
       const buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, data, gl.STATIC_DRAW);
       gl.enableVertexAttribArray(loc);
       gl.vertexAttribPointer(loc, size, gl.FLOAT, false, 0, 0);
+      if (divisor) gl.vertexAttribDivisor(loc, divisor);
     };
     attrib(0, positions, positions.size || 3);
     if (normals) attrib(1, normals, 3);
     if (extras) attrib(2, extras, extras.size || 1);
+    if (colors) attrib(3, colors, colors.size || 3);
+    if (instances) {
+      attrib(4, instances, 4, 1);
+      this.instanceCount = instances.length / 4;
+    } else {
+      this.instanceCount = 0;
+    }
     if (indices) {
       const ibo = gl.createBuffer();
       gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
@@ -178,11 +195,20 @@ export class Mesh {
     gl.bindVertexArray(null);
   }
 
-  draw() {
+  // instances: quantas instâncias desenhar (padrão: todas, ou nenhuma se a malha não for instanciada).
+  draw(instances = this.instanceCount) {
     const gl = this.gl;
     gl.bindVertexArray(this.vao);
-    if (this.indexed) gl.drawElements(this.mode, this.count, this.indexType, 0);
-    else gl.drawArrays(this.mode, 0, this.count);
+    if (this.instanceCount) {
+      if (instances > 0) {
+        if (this.indexed) gl.drawElementsInstanced(this.mode, this.count, this.indexType, 0, instances);
+        else gl.drawArraysInstanced(this.mode, 0, this.count, instances);
+      }
+    } else if (this.indexed) {
+      gl.drawElements(this.mode, this.count, this.indexType, 0);
+    } else {
+      gl.drawArrays(this.mode, 0, this.count);
+    }
     gl.bindVertexArray(null);
   }
 }
@@ -225,4 +251,66 @@ export function gridGeometry(n) {
     }
   }
   return { positions, indices };
+}
+
+// Alvo de renderização com uma textura de cor e, opcionalmente, profundidade.
+export function createRenderTarget(gl, width, height, {
+  internalFormat, format = gl.RGBA, type = gl.HALF_FLOAT, depth = false, filter = gl.LINEAR,
+}) {
+  const color = createTexture(gl, {
+    width, height, internalFormat, format, type, filter, wrap: gl.CLAMP_TO_EDGE,
+  });
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, color, 0);
+  let depthBuffer = null;
+  if (depth) {
+    depthBuffer = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, depthBuffer);
+    gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, width, height);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, depthBuffer);
+  }
+  const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (status !== gl.FRAMEBUFFER_COMPLETE) {
+    throw new Error(`Alvo de renderização incompleto (0x${status.toString(16)})`);
+  }
+  return {
+    fb, color, width, height,
+    dispose() {
+      gl.deleteFramebuffer(fb);
+      gl.deleteTexture(color);
+      if (depthBuffer) gl.deleteRenderbuffer(depthBuffer);
+    },
+  };
+}
+
+// Mapa de sombras: só profundidade, lido no shader com comparação (sampler2DShadow).
+export function createShadowMap(gl, size) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.DEPTH_COMPONENT24, size, size);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_MODE, gl.COMPARE_REF_TO_TEXTURE);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_COMPARE_FUNC, gl.LEQUAL);
+  const fb = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.TEXTURE_2D, tex, 0);
+  gl.drawBuffers([gl.NONE]);
+  gl.readBuffer(gl.NONE);
+  const status = gl.checkFramebufferStatus(gl.FRAMEBUFFER);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  if (status !== gl.FRAMEBUFFER_COMPLETE) {
+    throw new Error(`Mapa de sombras incompleto (0x${status.toString(16)})`);
+  }
+  return {
+    fb, tex, size,
+    dispose() {
+      gl.deleteFramebuffer(fb);
+      gl.deleteTexture(tex);
+    },
+  };
 }

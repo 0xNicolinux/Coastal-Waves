@@ -1,73 +1,137 @@
-// Gera a ilha (mapa de altura), a distância até a costa e a posição do farol.
-// Tudo é calculado na hora, sem arquivos de textura ou modelos para baixar.
+// Gera a ilha: relevo suave, praias largas, uma enseada para a vila e um
+// promontório baixo para o farol. Também calcula a distância até a costa,
+// usada pelas ondas que chegam à praia. Tudo é feito na hora, sem downloads.
 
-import { rng, smoothstep } from './math.js';
+import { rng, smoothstep, clamp } from './math.js';
 
 export const TERRAIN_EXTENT = 2400; // metros cobertos pelo mapa de dados
-export const TERRAIN_RES = 512;
+export const TERRAIN_RES = 1024;
 
-function makeValueNoise(seed) {
+// Ângulos (em radianos, a partir do eixo +X, sentido de +Z) dos lugares da ilha.
+export const BAY_ANGLE = 0.78; // enseada da vila, a sudeste
+export const HEADLAND_ANGLE = -0.42; // ponta do farol, a leste
+
+// Ruído de gradiente (Perlin) 2D com semente: suave, sem o "quadriculado" do ruído de valor.
+function makePerlin(seed) {
   const rand = rng(seed);
-  const size = 256;
-  const table = new Float32Array(size * size);
-  for (let i = 0; i < table.length; i++) table[i] = rand();
-  const at = (x, y) => table[((y & 255) << 8) | (x & 255)];
+  const perm = new Uint8Array(512);
+  const p = new Uint8Array(256);
+  for (let i = 0; i < 256; i++) p[i] = i;
+  for (let i = 255; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    [p[i], p[j]] = [p[j], p[i]];
+  }
+  for (let i = 0; i < 512; i++) perm[i] = p[i & 255];
+  const gx = new Float32Array(256);
+  const gy = new Float32Array(256);
+  for (let i = 0; i < 256; i++) {
+    const a = rand() * Math.PI * 2;
+    gx[i] = Math.cos(a);
+    gy[i] = Math.sin(a);
+  }
+  const fade = (t) => t * t * t * (t * (t * 6 - 15) + 10);
   return (x, y) => {
     const xi = Math.floor(x);
     const yi = Math.floor(y);
     const xf = x - xi;
     const yf = y - yi;
-    const u = xf * xf * (3 - 2 * xf);
-    const v = yf * yf * (3 - 2 * yf);
-    const a = at(xi, yi);
-    const b = at(xi + 1, yi);
-    const c = at(xi, yi + 1);
-    const d = at(xi + 1, yi + 1);
-    return a + (b - a) * u + (c - a) * v + (a - b - c + d) * u * v;
+    const X = xi & 255;
+    const Y = yi & 255;
+    const g = (ix, iy, dx, dy) => {
+      const h = perm[perm[ix] + iy];
+      return gx[h] * dx + gy[h] * dy;
+    };
+    const n00 = g(X, Y, xf, yf);
+    const n10 = g(X + 1, Y, xf - 1, yf);
+    const n01 = g(X, Y + 1, xf, yf - 1);
+    const n11 = g(X + 1, Y + 1, xf - 1, yf - 1);
+    const u = fade(xf);
+    const v = fade(yf);
+    const a = n00 + (n10 - n00) * u;
+    const b = n01 + (n11 - n01) * u;
+    return a + (b - a) * v; // aproximadamente em [-0,7, 0,7]
   };
 }
 
-function fbm(noise, x, y, octaves = 5) {
+function fbm(noise, x, y, octaves) {
   let s = 0;
   let a = 0.5;
   let f = 1;
   for (let i = 0; i < octaves; i++) {
-    s += a * noise(x * f + i * 31.7, y * f - i * 17.3);
-    f *= 2.07;
+    s += a * noise(x * f + i * 19.1, y * f - i * 7.7);
+    f *= 2.0;
     a *= 0.5;
   }
   return s;
 }
 
-// Ponto do promontório onde fica o farol.
-const HEADLAND = [330, -150];
+// Diferença angular em (-π, π].
+export function angleDiff(a, b) {
+  let d = a - b;
+  while (d > Math.PI) d -= Math.PI * 2;
+  while (d <= -Math.PI) d += Math.PI * 2;
+  return d;
+}
 
-function islandHeight(x, z, noise) {
-  const r = Math.hypot(x, z * 1.22);
-  const ang = Math.atan2(z, x);
-  const coastNoise = fbm(noise, Math.cos(ang) * 1.7 + 5, Math.sin(ang) * 1.7 + 5, 4);
-  const coastR = 300 * (0.78 + 0.55 * coastNoise);
-  let land = 1 - r / coastR;
+export function makeShape(seed = 11) {
+  const noise = makePerlin(seed);
+  const bump = (theta, center, width) => {
+    const d = angleDiff(theta, center) / width;
+    return Math.exp(-d * d);
+  };
 
-  // Promontório rochoso a leste, com encosta íngreme.
-  const hx = x - HEADLAND[0];
-  const hz = z - HEADLAND[1];
-  const hd = Math.hypot(hx, hz);
-  const head = Math.exp(-(hd * hd) / (95 * 95));
-  land = Math.max(land, 0.9 - hd / 115);
+  // Raio da costa em cada direção.
+  const coastRadius = (theta) => {
+    const c = Math.cos(theta);
+    const s = Math.sin(theta);
+    let r = 430
+      + 55 * Math.cos(2 * theta - 0.7)
+      + 30 * Math.sin(3 * theta + 1.3)
+      + 40 * fbm(noise, c * 1.3 + 3, s * 1.3 + 3, 3);
+    r -= 125 * bump(theta, BAY_ANGLE, 0.3); // enseada
+    r += 105 * bump(theta, HEADLAND_ANGLE, 0.14); // ponta do farol
+    return r;
+  };
 
-  const detail = fbm(noise, x * 0.006, z * 0.006, 5);
-  if (land > 0) {
-    // Praia suave perto da água, morros no interior.
-    const beach = smoothstep(0, 0.12, land);
-    const hills = 70 * Math.pow(land, 1.25) * (0.55 + 0.9 * detail);
-    const cliff = head * 26 * smoothstep(0.02, 0.2, land);
-    return 2.2 * beach + hills * beach + cliff;
-  }
-  // Fundo do mar: plataforma rasa perto da costa que afunda aos poucos.
-  const off = -land;
-  const shelf = 1.2 + 9 * smoothstep(0, 0.25, off) + 50 * smoothstep(0.15, 1.6, off);
-  return -shelf * (0.9 + 0.2 * detail);
+  const height = (x, z) => {
+    const r = Math.hypot(x, z);
+    const theta = Math.atan2(z, x);
+    const R = coastRadius(theta);
+    const inland = R - r; // metros terra adentro, medidos na direção do centro
+    // Perto do centro todas as direções se encontram: os efeitos por ângulo somem ali.
+    const radial = smoothstep(60, 260, r);
+    const bay = bump(theta, BAY_ANGLE, 0.38) * radial;
+    const head = bump(theta, HEADLAND_ANGLE, 0.2) * radial;
+
+    if (inland < 0) {
+      // Fundo de areia: raso e claro perto da praia, descendo devagar.
+      const off = -inland;
+      const shelf = 1.2 * smoothstep(0, 12, off) + 9 * smoothstep(0, 140, off) + 50 * smoothstep(90, 800, off);
+      const ripple = 0.6 * fbm(noise, x / 70, z / 70, 3);
+      return -(shelf * (1 - 0.35 * bay) + ripple * smoothstep(0, 60, off));
+    }
+
+    // Praia: sobe devagar até ~2,5 m ao longo de uns 40 m (mais curta na ponta rochosa).
+    const beachWidth = 42 - 30 * head;
+    const beach = 2.5 * smoothstep(0, beachWidth, inland);
+
+    // Morros baixos e arredondados no interior.
+    const hillHeight = (34 + 16 * fbm(noise, x / 380, z / 380, 2)) * (1 - 0.5 * bay);
+    // Usa a fração do raio (e não metros) para o centro da ilha não ficar com uma "costura".
+    const land = 1 - r / R;
+    const hills = hillHeight * Math.pow(smoothstep(0.05, 0.8, land), 1.5) * smoothstep(beachWidth * 0.5, beachWidth * 2, inland);
+    const roll = 1.6 * fbm(noise, x / 110, z / 110, 3) * smoothstep(20, 90, inland);
+
+    // Colina do farol, perto da ponta.
+    const tipR = coastRadius(HEADLAND_ANGLE);
+    const kx = x - Math.cos(HEADLAND_ANGLE) * (tipR - 70);
+    const kz = z - Math.sin(HEADLAND_ANGLE) * (tipR - 70);
+    const knoll = 18 * Math.exp(-(kx * kx + kz * kz) / (80 * 80)) * smoothstep(4, 60, inland);
+
+    return beach + hills + roll + knoll;
+  };
+
+  return { height, coastRadius, noise };
 }
 
 // Transformada de distância euclidiana exata (Felzenszwalb & Huttenlocher).
@@ -115,16 +179,39 @@ function edt2d(mask, n) {
   return grid;
 }
 
-export function generateIsland(seed = 7) {
+// Desfoque de caixa separável, feito no lugar (usado para suavizar o gradiente).
+function boxBlur(arr, n, radius) {
+  const tmp = new Float32Array(n * n);
+  const w = 1 / (2 * radius + 1);
+  for (let j = 0; j < n; j++) {
+    const row = j * n;
+    let acc = 0;
+    for (let i = -radius; i <= radius; i++) acc += arr[row + clamp(i, 0, n - 1)];
+    for (let i = 0; i < n; i++) {
+      tmp[row + i] = acc * w;
+      acc += arr[row + Math.min(i + radius + 1, n - 1)] - arr[row + Math.max(i - radius, 0)];
+    }
+  }
+  for (let i = 0; i < n; i++) {
+    let acc = 0;
+    for (let j = -radius; j <= radius; j++) acc += tmp[clamp(j, 0, n - 1) * n + i];
+    for (let j = 0; j < n; j++) {
+      arr[j * n + i] = acc * w;
+      acc += tmp[Math.min(j + radius + 1, n - 1) * n + i] - tmp[Math.max(j - radius, 0) * n + i];
+    }
+  }
+}
+
+export function generateIsland(seed = 11) {
   const n = TERRAIN_RES;
   const cell = TERRAIN_EXTENT / n;
-  const noise = makeValueNoise(seed);
+  const shape = makeShape(seed);
   const height = new Float32Array(n * n);
   for (let j = 0; j < n; j++) {
+    const z = (j + 0.5) * cell - TERRAIN_EXTENT / 2;
     for (let i = 0; i < n; i++) {
       const x = (i + 0.5) * cell - TERRAIN_EXTENT / 2;
-      const z = (j + 0.5) * cell - TERRAIN_EXTENT / 2;
-      height[j * n + i] = islandHeight(x, z, noise);
+      height[j * n + i] = shape.height(x, z);
     }
   }
 
@@ -143,49 +230,18 @@ export function generateIsland(seed = 7) {
   }
 
   // Gradiente suavizado da distância: aponta da costa para o mar.
-  let gx = new Float32Array(n * n);
-  let gz = new Float32Array(n * n);
+  const gx = new Float32Array(n * n);
+  const gz = new Float32Array(n * n);
   for (let j = 0; j < n; j++) {
     for (let i = 0; i < n; i++) {
-      const l = dist[j * n + Math.max(i - 1, 0)];
-      const r = dist[j * n + Math.min(i + 1, n - 1)];
-      const b = dist[Math.max(j - 1, 0) * n + i];
-      const t = dist[Math.min(j + 1, n - 1) * n + i];
-      gx[j * n + i] = r - l;
-      gz[j * n + i] = t - b;
+      gx[j * n + i] = dist[j * n + Math.min(i + 1, n - 1)] - dist[j * n + Math.max(i - 1, 0)];
+      gz[j * n + i] = dist[Math.min(j + 1, n - 1) * n + i] - dist[Math.max(j - 1, 0) * n + i];
     }
   }
-  for (let pass = 0; pass < 6; pass++) {
-    const nx = new Float32Array(n * n);
-    const nz = new Float32Array(n * n);
-    for (let j = 0; j < n; j++) {
-      for (let i = 0; i < n; i++) {
-        let sx = 0;
-        let sz = 0;
-        for (let dj = -1; dj <= 1; dj++) {
-          for (let di = -1; di <= 1; di++) {
-            const ii = Math.min(n - 1, Math.max(0, i + di));
-            const jj = Math.min(n - 1, Math.max(0, j + dj));
-            sx += gx[jj * n + ii];
-            sz += gz[jj * n + ii];
-          }
-        }
-        nx[j * n + i] = sx;
-        nz[j * n + i] = sz;
-      }
-    }
-    gx = nx;
-    gz = nz;
-  }
-
-  const data = new Float32Array(n * n * 4);
-  for (let i = 0; i < n * n; i++) {
-    const l = Math.hypot(gx[i], gz[i]) || 1;
-    data[i * 4] = height[i];
-    data[i * 4 + 1] = dist[i];
-    data[i * 4 + 2] = gx[i] / l;
-    data[i * 4 + 3] = gz[i] / l;
-  }
+  boxBlur(gx, n, 6);
+  boxBlur(gz, n, 6);
+  boxBlur(gx, n, 6);
+  boxBlur(gz, n, 6);
 
   const sample = (arr, x, z) => {
     const fx = (x + TERRAIN_EXTENT / 2) / cell - 0.5;
@@ -204,17 +260,41 @@ export function generateIsland(seed = 7) {
   const heightAt = (x, z) => sample(height, x, z) ?? -60;
   const distanceAt = (x, z) => sample(dist, x, z) ?? 2000;
 
-  // O farol fica no ponto mais alto do promontório.
-  let best = { h: -Infinity, x: HEADLAND[0], z: HEADLAND[1] };
-  for (let dz = -70; dz <= 70; dz += 5) {
-    for (let dx = -70; dx <= 70; dx += 5) {
-      const x = HEADLAND[0] + dx;
-      const z = HEADLAND[1] + dz;
+  // O farol fica no alto da colina perto da ponta.
+  const tipR = shape.coastRadius(HEADLAND_ANGLE);
+  const cx = Math.cos(HEADLAND_ANGLE) * (tipR - 70);
+  const cz = Math.sin(HEADLAND_ANGLE) * (tipR - 70);
+  let best = { h: -Infinity, x: cx, z: cz };
+  for (let dz = -50; dz <= 50; dz += 2) {
+    for (let dx = -50; dx <= 50; dx += 2) {
+      const x = cx + dx;
+      const z = cz + dz;
       const h = heightAt(x, z);
-      if (distanceAt(x, z) < -14 && h > best.h) best = { h, x, z };
+      if (distanceAt(x, z) < -18 && h > best.h) best = { h, x, z };
     }
   }
-  const lighthouse = [best.x, best.h, best.z];
 
-  return { data, heightAt, distanceAt, lighthouse, res: n, extent: TERRAIN_EXTENT };
+  return {
+    height, dist, gx, gz,
+    heightAt, distanceAt,
+    shape,
+    lighthouse: [best.x, best.h, best.z],
+    res: n,
+    extent: TERRAIN_EXTENT,
+    cell,
+  };
+}
+
+// Junta altura, distância e direção para o mar numa textura RGBA (float).
+export function packTerrain(island) {
+  const { height, dist, gx, gz, res } = island;
+  const data = new Float32Array(res * res * 4);
+  for (let i = 0; i < res * res; i++) {
+    const l = Math.hypot(gx[i], gz[i]) || 1;
+    data[i * 4] = height[i];
+    data[i * 4 + 1] = dist[i];
+    data[i * 4 + 2] = gx[i] / l;
+    data[i * 4 + 3] = gz[i] / l;
+  }
+  return data;
 }

@@ -35,6 +35,17 @@ export const mat4 = {
       0, 0, 2 * far * near * nf, 0,
     ]);
   },
+  ortho(left, right, bottom, top, near, far) {
+    const lr = 1 / (left - right);
+    const bt = 1 / (bottom - top);
+    const nf = 1 / (near - far);
+    return new Float32Array([
+      -2 * lr, 0, 0, 0,
+      0, -2 * bt, 0, 0,
+      0, 0, 2 * nf, 0,
+      (left + right) * lr, (top + bottom) * bt, (far + near) * nf, 1,
+    ]);
+  },
   lookAt(eye, target, up) {
     const z = vec3.normalize(vec3.sub(eye, target));
     const x = vec3.normalize(vec3.cross(up, z));
