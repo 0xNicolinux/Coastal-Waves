@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Coastal Waves</title>
+  <meta name="description" content="Simulador de ondas do mar e do litoral em tempo real, no navegador.">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <canvas id="scene" aria-label="Simulação do mar ao redor de uma ilha com farol"></canvas>
+
+  <div id="loading">Gerando a ilha e o mar…</div>
+
+  <div id="error" hidden>
+    <h2>Não deu para abrir a simulação</h2>
+    <p></p>
+  </div>
+
+  <aside id="panel">
+    <header>
+      <h1>Coastal Waves</h1>
+      <button id="toggle" type="button" aria-expanded="true" aria-controls="controls">Ajustes</button>
+    </header>
+
+    <div id="controls">
+      <section>
+        <h2>Clima</h2>
+        <div class="presets">
+          <button type="button" data-preset="manha">Manhã</button>
+          <button type="button" data-preset="tarde">Pôr do sol</button>
+          <button type="button" data-preset="noite">Noite</button>
+          <button type="button" data-preset="tempestade">Tempestade</button>
+        </div>
+        <label>Hora do dia <output id="hour-out"></output>
+          <input id="hour" type="range" min="0" max="24" step="0.05">
+        </label>
+        <label class="check"><input id="timeFlow" type="checkbox"> Passar o tempo</label>
+        <label>Vento <output id="wind-out"></output>
+          <input id="wind" type="range" min="2" max="24" step="0.5">
+        </label>
+        <label>Direção do vento <output id="windAngle-out"></output>
+          <input id="windAngle" type="range" min="0" max="360" step="1">
+        </label>
+        <label>Tempestade <output id="storm-out"></output>
+          <input id="storm" type="range" min="0" max="1" step="0.01">
+        </label>
+      </section>
+
+      <section>
+        <h2>Ondas</h2>
+        <label>Altura <output id="waveScale-out"></output>
+          <input id="waveScale" type="range" min="0" max="2.5" step="0.05">
+        </label>
+        <label>Cristas pontudas <output id="choppy-out"></output>
+          <input id="choppy" type="range" min="0" max="2" step="0.05">
+        </label>
+      </section>
+
+      <section>
+        <h2>Câmera</h2>
+        <div class="presets">
+          <button type="button" data-view="ilha">Ilha</button>
+          <button type="button" data-view="praia">Praia</button>
+          <button type="button" data-view="farol">Farol</button>
+          <button type="button" data-view="marAberto">Mar aberto</button>
+        </div>
+        <p class="hint">Arraste para girar, botão direito ou Shift para mover, roda ou pinça para zoom. Teclado: WASD, Q/E, R/F.</p>
+      </section>
+
+      <section class="row">
+        <button id="sound" type="button" aria-pressed="false">Som: desligado</button>
+        <label class="inline">Qualidade
+          <select id="quality">
+            <option value="baixa">Baixa</option>
+            <option value="media">Média</option>
+            <option value="alta">Alta</option>
+          </select>
+        </label>
+        <span id="fps"></span>
+      </section>
+    </div>
+  </aside>
+
+  <script type="module" src="src/main.js"></script>
+</body>
+</html>
