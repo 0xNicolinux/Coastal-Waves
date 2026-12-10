@@ -1,0 +1,17 @@
+# Texturas opcionais
+
+O jogo já gera todas as texturas por código (veja `src/shaders/materials.js`).
+Esta pasta serve só para trocar alguma delas por uma foto, se você quiser.
+
+1. Coloque aqui a imagem com o nome do material: `grama`, `areia`, `rocha`,
+   `calcada`, `terra`, `reboco`, `telhado`, `madeira`, `casca` ou `tecido`
+   (por exemplo `rocha.jpg`). Para o relevo, use o mesmo nome com `_normal`
+   (por exemplo `rocha_normal.png`, no formato OpenGL).
+2. Liste os arquivos em `manifest.json`, assim:
+
+```json
+["rocha.jpg", "rocha_normal.png"]
+```
+
+A imagem precisa repetir sem emenda (as de licença CC0 da Poly Haven e da
+ambientCG já vêm assim). O que não estiver na lista continua sendo gerado.

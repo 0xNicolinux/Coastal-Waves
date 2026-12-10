@@ -6,18 +6,32 @@ import {
 } from './gl.js';
 import { OceanFFT, defaultCascades } from './ocean-fft.js';
 import { generateIsland, packTerrain } from './island.js';
-import { beamGeometry } from './geometry.js';
-import { buildProps } from './village.js';
+import { beamGeometry, grassTuftGeometry } from './geometry.js';
+import { buildProps, personGeometry } from './village.js';
+import { MaterialTextures } from './textures.js';
+import { createCloudNoiseTexture } from './noise3d.js';
 import { OrbitCamera } from './camera.js';
 import { OceanAudio } from './audio.js';
 import { PostProcess } from './post.js';
 import { clamp, lerp, smoothstep, vec3, mat4, rng } from './math.js';
 import * as S from './shaders/scene.js';
 
+// clouds: largura da imagem das nuvens, passos do raio e passos até o sol.
+// rays: passos dos raios de sol (0 desliga). grass: tufos por lado da grade e
+// distância entre tufos (metros). tex: tamanho das texturas dos materiais.
 const QUALITY = {
-  baixa: { fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000 },
-  media: { fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000 },
-  alta: { fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000 },
+  baixa: {
+    fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000,
+    clouds: { width: 240, steps: 18, light: 2 }, rays: 0, grass: { n: 90, spacing: 0.55 }, tex: 512,
+  },
+  media: {
+    fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000,
+    clouds: { width: 440, steps: 32, light: 4 }, rays: 16, grass: { n: 200, spacing: 0.42 }, tex: 1024,
+  },
+  alta: {
+    fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000,
+    clouds: { width: 640, steps: 48, light: 5 }, rays: 24, grass: { n: 300, spacing: 0.36 }, tex: 1024,
+  },
 };
 const MAX_RAIN = 20000;
 const TERRAIN_MESH_SIZE = 1800;
@@ -88,10 +102,27 @@ function main() {
     beam: new Program(gl, S.BEAM_VS, S.BEAM_FS, 'facho'),
     glow: new Program(gl, S.GLOW_VS, S.GLOW_FS, 'brilho'),
     rain: new Program(gl, S.RAIN_VS, S.RAIN_FS, 'chuva'),
+    clouds: new Program(gl, S.SKY_VS, S.CLOUDS_FS, 'nuvens'),
+    godrays: new Program(gl, S.SKY_VS, S.GODRAYS_FS, 'raios de sol'),
+    grass: new Program(gl, S.GRASS_VS, S.GRASS_FS, 'grama'),
+    people: new Program(gl, S.PEOPLE_VS, S.PEOPLE_FS, 'pessoas'),
+    peopleShadow: new Program(gl, S.PEOPLE_VS, S.DEPTH_FS, 'sombra das pessoas'),
   };
+
+  // Texturas dos materiais (geradas por código ou lidas do navegador) e o
+  // ruído 3D das nuvens.
+  const materials = new MaterialTextures(gl, caps, QUALITY[settings.quality].tex);
+  materials.init().then((source) => console.info(`Texturas dos materiais: ${source}.`));
+  const cloudNoise = createCloudNoiseTexture(gl, 64);
 
   const fullscreen = createFullscreenTriangle(gl);
   const propsMesh = new Mesh(gl, props.geometry);
+  const grassMesh = new Mesh(gl, { ...grassTuftGeometry(), instanceCount: 1 });
+  const peopleMesh = (() => {
+    const instances = props.people;
+    instances.size = 8;
+    return new Mesh(gl, { ...personGeometry(), instances });
+  })();
   const beamMesh = new Mesh(gl, beamGeometry());
   const quad = (() => {
     const positions = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
@@ -153,7 +184,7 @@ function main() {
       canvas.width = w;
       canvas.height = h;
     }
-    post.resize(canvas.width, canvas.height);
+    post.resize(canvas.width, canvas.height, quality ? quality.clouds.width : 320);
   }
   window.addEventListener('resize', resize);
 
@@ -224,6 +255,8 @@ function main() {
       u_terrainData: terrainTex,
       u_terrainExtent: island.extent,
       u_groundMask: groundMask,
+      u_cloudOn: 1,
+      u_cloudCoverage: lerp(0.42, 0.93, storm),
       beamAngle,
       exposure: lerp(3.2, 1.0, day) * (1 + storm * 0.35),
     };
@@ -321,6 +354,8 @@ function main() {
         terrainMesh.draw();
         progs.propsShadow.use().set(shadowCommon);
         propsMesh.draw();
+        progs.peopleShadow.use().set(shadowCommon);
+        peopleMesh.draw();
         gl.disable(gl.POLYGON_OFFSET_FILL);
       }
     }
@@ -335,7 +370,20 @@ function main() {
       u_lightViewProj: shadowState.viewProj || camera.viewProj,
       u_shadowOn: sunUp && shadowState.viewProj ? 1 : 0,
       u_shadowSize: shadowMap.size,
+      u_cloudNoise: cloudNoise,
+      ...materials.uniforms(),
     };
+
+    // ---------------------------------------------------------- nuvens volumétricas
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.depthMask(false);
+    post.pass(post.cloudTarget, progs.clouds, {
+      ...common,
+      u_invViewProj: camera.invViewProj,
+      u_steps: quality.clouds.steps,
+      u_lightSteps: quality.clouds.light,
+    });
 
     // ---------------------------------------------------------- cena em HDR
     const target = post.sceneTarget;
@@ -349,7 +397,9 @@ function main() {
     gl.disable(gl.DEPTH_TEST);
     gl.depthMask(false);
     gl.disable(gl.BLEND);
-    progs.sky.use().set({ ...common, u_invViewProj: camera.invViewProj });
+    progs.sky.use().set({
+      ...common, u_invViewProj: camera.invViewProj, u_clouds: post.cloudTarget.color, u_cloudsOn: 1,
+    });
     fullscreen.draw();
 
     // Ilha, vila, farol, barcos e plantas
@@ -360,6 +410,15 @@ function main() {
     terrainMesh.draw();
     progs.props.use().set({ ...common, ...oceanTextures });
     propsMesh.draw();
+    progs.people.use().set({ ...common, ...oceanTextures });
+    peopleMesh.draw();
+    if (quality.grass.n > 0) {
+      const n = quality.grass.n;
+      progs.grass.use().set({
+        ...common, u_gridN: n, u_spacing: quality.grass.spacing, u_radius: (n * quality.grass.spacing) / 2,
+      });
+      grassMesh.draw(n * n);
+    }
 
     // O mar precisa enxergar o que já foi desenhado (fundo, reflexos).
     post.copyScene();
@@ -401,6 +460,18 @@ function main() {
     gl.disable(gl.BLEND);
     gl.depthMask(true);
 
+    // ---------------------------------------------------------- raios de sol
+    const raysOn = quality.rays > 0 && common.u_shadowOn > 0 && env.u_sunDir[1] > 0.03;
+    if (raysOn) {
+      gl.disable(gl.DEPTH_TEST);
+      post.pass(post.raysTarget, progs.godrays, {
+        ...common,
+        u_scene: post.sceneTarget.color,
+        u_invViewProj: camera.invViewProj,
+        u_steps: quality.rays,
+      });
+    }
+
     // ---------------------------------------------------------- imagem final
     const night = env.u_night;
     const storm = settings.storm;
@@ -415,6 +486,7 @@ function main() {
       time,
       lightning: env.u_lightning,
       fxaa: true,
+      raysStrength: raysOn ? 1.0 : 0.0,
     });
 
     requestAnimationFrame(frame);

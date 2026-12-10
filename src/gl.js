@@ -57,6 +57,7 @@ export class Program {
     gl.bindAttribLocation(program, 2, 'a_extra');
     gl.bindAttribLocation(program, 3, 'a_color');
     gl.bindAttribLocation(program, 4, 'a_instance');
+    gl.bindAttribLocation(program, 5, 'a_instance2');
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(program);
@@ -104,7 +105,9 @@ export class Program {
         case gl.SAMPLER_2D_ARRAY: {
           const unit = this.nextUnit++;
           gl.activeTexture(gl.TEXTURE0 + unit);
-          gl.bindTexture(u.type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY : gl.TEXTURE_2D, v);
+          const target = u.type === gl.SAMPLER_2D_ARRAY ? gl.TEXTURE_2D_ARRAY
+            : u.type === gl.SAMPLER_3D ? gl.TEXTURE_3D : gl.TEXTURE_2D;
+          gl.bindTexture(target, v);
           gl.uniform1i(u.loc, unit);
           break;
         }
@@ -158,7 +161,7 @@ export function createFramebuffer(gl, textures) {
 export class Mesh {
   constructor(gl, {
     positions, normals = null, extras = null, colors = null,
-    instances = null, indices = null, mode = gl.TRIANGLES,
+    instances = null, instanceCount = 0, indices = null, mode = gl.TRIANGLES,
   }) {
     this.gl = gl;
     this.mode = mode;
@@ -177,10 +180,20 @@ export class Mesh {
     if (extras) attrib(2, extras, extras.size || 1);
     if (colors) attrib(3, colors, colors.size || 3);
     if (instances) {
-      attrib(4, instances, 4, 1);
-      this.instanceCount = instances.length / 4;
+      // Um ou dois vec4 por instância (instances.size = 4 ou 8).
+      const size = instances.size || 4;
+      const buf = gl.createBuffer();
+      gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+      gl.bufferData(gl.ARRAY_BUFFER, instances, gl.STATIC_DRAW);
+      for (let k = 0; k < size / 4; k++) {
+        gl.enableVertexAttribArray(4 + k);
+        gl.vertexAttribPointer(4 + k, 4, gl.FLOAT, false, size * 4, k * 16);
+        gl.vertexAttribDivisor(4 + k, 1);
+      }
+      this.instanceCount = instances.length / size;
     } else {
-      this.instanceCount = 0;
+      // Malha instanciada sem dados por instância (o shader usa gl_InstanceID).
+      this.instanceCount = instanceCount;
     }
     if (indices) {
       const ibo = gl.createBuffer();

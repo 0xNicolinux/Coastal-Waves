@@ -17,14 +17,21 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
   largas, colinas baixas, fundo do mar com plataforma rasa e cáusticas na areia
   debaixo d'água.
 - **Vila costeira**: casas coloniais coloridas com janelas, portas, venezianas e
-  telhas de barro, igreja, praça, ruas de paralelepípedo, trilha até o farol, cais
-  com postes de luz e barcos que boiam e balançam com as ondas. À noite as janelas
-  e os postes acendem.
+  telhas de barro, igreja, praça, ruas de paralelepípedo, trilha até o farol e cais
+  com postes de luz. À noite as janelas e os postes acendem.
+- **Barcos de pesca e jangadas**: cascos com curvatura de verdade, bancos, motor de
+  popa, redes, boias e cabine nos maiores; jangadas de troncos com vela triangular
+  que enche e tremula com o vento. Todos boiam e balançam com as ondas.
+- **Gente**: pescadores com vara no cais, pescadores sentados nos barcos e nas
+  jangadas, e moradores andando pela orla, pela praça e pela praia.
 - **Vegetação**: coqueiros com folhas que balançam com o vento e deixam a luz passar,
-  e árvores com copas cheias.
+  árvores com copas cheias e milhares de tufos de grama que ondulam com as rajadas.
 - **Farol** listrado com casa do faroleiro e facho de luz girando, que ilumina o mar,
   a chuva e a ilha à noite e na tempestade.
-- **Céu** com sol, pôr do sol, lua, estrelas e nuvens; tempestade com relâmpagos.
+- **Céu** com sol, pôr do sol, lua e estrelas; tempestade com relâmpagos.
+- **Nuvens volumétricas**: uma camada de nuvens 3D calculada por ray marching, com
+  luz do sol atravessando, bordas claras contra o sol e base escura; elas andam com
+  o vento, engrossam na tempestade e fazem sombra no chão e no mar.
 - **Chuva de verdade**: milhares de gotas em 3D que caem na velocidade certa, inclinam
   com o vento, ficam atrás das coisas e acendem com o farol e os relâmpagos; anéis de
   gotas no mar; chão, telhados e paredes ficam molhados e brilhantes.
@@ -41,16 +48,21 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
 - **Refração e absorção da água**: dá para ver o fundo no raso, e a cor muda com a
   profundidade (turquesa na areia, azul-escuro no fundo).
 - **Luz atravessando as ondas** (subsurface) e brilho do sol e da lua na água.
-- **Texturas procedurais**: paralelepípedos, reboco, telhas, madeira, areia com marcas
-  de vento, grama e rocha, todas calculadas no shader.
+- **Raios de sol (god rays)**: feixes de luz na névoa, cortados pela sombra das
+  casas, das árvores e das nuvens (ray marching em meia resolução).
+- **Texturas feitas por código**: grama, areia, rocha, calçada, terra, reboco,
+  telhado, madeira, casca de árvore e tecido, cada uma com cor e mapa de relevo.
+  São desenhadas por shaders na primeira visita e guardadas no navegador
+  (IndexedDB), então das próximas vezes o jogo abre mais rápido. Dá para trocar
+  qualquer uma por uma foto (veja `assets/textures/README.md`).
 - **Oclusão de contato** no chão perto das casas e **FXAA** contra serrilhado.
 
 ### Por que não há modelos 3D baixados
 
 Os modelos e texturas são gerados pelo próprio código, então o projeto não depende
-de arquivos de terceiros e continua leve. Se quiser trocar as casas por modelos
-prontos de licença livre (CC0, como os pacotes da Kenney ou da Poly Haven), dá para
-carregar arquivos glTF no lugar da geometria de `src/village.js`.
+de arquivos de terceiros e continua leve. As texturas podem ser trocadas por fotos
+de licença livre (CC0) pela pasta `assets/textures/`. Para trocar as casas por
+modelos prontos, dá para carregar arquivos glTF no lugar da geometria de `src/village.js`.
 
 ## Como abrir
 
@@ -87,15 +99,17 @@ e qualidade gráfica.
 | `src/ocean-fft.js` | Espectro do mar e FFT na placa de vídeo |
 | `src/island.js` | Gera a ilha suave, a distância até a costa e o lugar do farol |
 | `src/village.js` | Vila, igreja, cais, barcos, coqueiros, árvores e o mapa de ruas |
-| `src/geometry.js` | Peças de construção (caixas, telhados, cilindros), o farol e o facho |
+| `src/geometry.js` | Peças de construção (caixas, telhados, cilindros), o farol, o facho e a grama |
+| `src/textures.js` | Gera as texturas dos materiais, guarda no navegador e lê fotos opcionais |
+| `src/noise3d.js` | Ruído 3D das nuvens |
 | `src/camera.js` | Câmera com mouse, toque e teclado |
 | `src/audio.js` | Som com Web Audio |
 | `src/post.js` | HDR, bloom, cor de cinema e FXAA |
 | `src/gl.js` | Utilitários de WebGL2 |
-| `src/shaders/` | Shaders do céu, mar, ilha, vila, farol e chuva |
+| `src/shaders/` | Shaders do céu, nuvens, mar, ilha, vila, pessoas, grama, farol, chuva e texturas |
 
 ## Requisitos
 
 Navegador com WebGL2 e suporte a desenhar em texturas de ponto flutuante
-(Chrome, Edge, Firefox e Safari recentes). No celular, a qualidade começa em "Baixa" (sem reflexos na tela e com sombras
-mais simples). Em "Alta" os reflexos e as sombras ficam mais nítidos.
+(Chrome, Edge, Firefox e Safari recentes). No celular, a qualidade começa em "Baixa" (sem reflexos na tela nem raios de sol,
+nuvens mais simples, menos grama e texturas menores). Em "Alta" tudo fica mais nítido.

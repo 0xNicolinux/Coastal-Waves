@@ -98,12 +98,13 @@ vec3 skyGradient(vec3 dir) {
   return col;
 }
 
-vec3 skyColor(vec3 dir, float sunDisk) {
+// Céu numa direção. clouds: cobertura das nuvens planas (0 quando as
+// nuvens volumétricas são desenhadas por cima).
+vec3 skyBase(vec3 dir, float sunDisk, float clouds) {
   dir = normalize(dir);
   vec3 d = vec3(dir.x, max(dir.y, 0.0), dir.z);
   vec3 col = skyGradient(d);
   float night = 1.0 - smoothstep(-0.2, 0.05, u_sunDir.y);
-  float clouds = cloudCover(dir);
 
   // Estrelas
   if (night > 0.0 && dir.y > 0.0) {
@@ -139,6 +140,10 @@ vec3 skyColor(vec3 dir, float sunDisk) {
   col = mix(col, vec3(lum) * vec3(0.75, 0.8, 0.88), u_storm * 0.65);
   col += vec3(0.75, 0.8, 1.0) * u_lightning * (0.25 + 0.75 * clouds);
   return col;
+}
+
+vec3 skyColor(vec3 dir, float sunDisk) {
+  return skyBase(dir, sunDisk, cloudCover(normalize(dir)));
 }
 
 vec3 fogColor(vec3 dir) {
@@ -264,5 +269,114 @@ float seaHeight(vec2 xz) {
   vec4 ter = terrainSample(xz);
   float h = texture(u_disp0, xz / u_lengths.x).y + texture(u_disp1, xz / u_lengths.y).y;
   return h * u_waveScale * openSea(ter.r) + shoreWave(xz, u_time).y;
+}
+`;
+
+// Fotos de materiais (pilhas de texturas) e mapa de relevo.
+// Camadas: 0 grama, 1 areia, 2 rocha, 3 calçada, 4 terra, 5 reboco,
+// 6 telhado, 7 madeira, 8 casca, 9 tecido (ver src/textures.js).
+export const MATERIAL_TEXTURES = /* glsl */ `
+uniform highp sampler2DArray u_matColor;
+uniform highp sampler2DArray u_matNormal;
+uniform int u_texBits;
+uniform vec3 u_texAvg[10];
+
+bool texOn(int layer) { return (u_texBits & (1 << layer)) != 0; }
+bool normOn(int layer) { return (u_texBits & (1 << (layer + 16))) != 0; }
+
+vec3 texColor(int layer, vec2 uv) {
+  return texture(u_matColor, vec3(uv, float(layer))).rgb;
+}
+// Mesma foto em duas escalas misturadas, para a repetição não aparecer de longe.
+vec3 texColorNoTile(int layer, vec2 uv) {
+  vec3 a = texture(u_matColor, vec3(uv, float(layer))).rgb;
+  vec2 uv2 = mat2(0.8, -0.6, 0.6, 0.8) * uv * 0.21 + 0.37;
+  float lb = dot(texture(u_matColor, vec3(uv2, float(layer))).rgb, vec3(0.333));
+  float avg = max(dot(u_texAvg[layer], vec3(0.333)), 0.02);
+  return a * clamp(mix(1.0, lb / avg, 0.6), 0.55, 1.6);
+}
+// Foto usada como "detalhe" sobre uma cor (paredes pintadas, cascos).
+vec3 texTint(int layer, vec2 uv, vec3 color) {
+  return color * texColor(layer, uv) / max(u_texAvg[layer], vec3(0.02));
+}
+// Relevo no espaço da superfície (x, y) e força (z).
+vec3 texNormal(int layer, vec2 uv) {
+  if (!normOn(layer)) return vec3(0.0, 0.0, 1.0);
+  return texture(u_matNormal, vec3(uv, float(layer))).xyz * 2.0 - 1.0;
+}
+// Aplica o relevo usando as derivadas da tela (funciona com qualquer uv).
+vec3 perturbNormal(vec3 N, vec3 p, vec2 uv, vec3 tn, float strength) {
+  vec3 dp1 = dFdx(p);
+  vec3 dp2 = dFdy(p);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+  tn.xy *= strength;
+  return normalize(mat3(T * invmax, B * invmax, N) * tn);
+}
+// uv de projeção plana pelo eixo dominante da normal (para peças sem uv próprio).
+vec2 planarUV(vec3 p, vec3 n) {
+  vec3 a = abs(n);
+  if (a.y > max(a.x, a.z)) return p.xz;
+  return a.x > a.z ? p.zy : p.xy;
+}
+// Relevo para o chão, mapeado de cima (x, z).
+vec3 groundNormal(vec3 N, vec3 tn, float strength) {
+  vec3 T = normalize(vec3(1.0, 0.0, 0.0) - N * N.x);
+  vec3 B = cross(T, N);
+  tn.xy *= strength;
+  return normalize(T * tn.x + B * tn.y + N * tn.z);
+}
+`;
+
+// Nuvens volumétricas: uma camada de 1500 m a 3400 m de altura, com forma
+// tirada de um ruído 3D. Usado pelo céu, pelas sombras das nuvens no chão e
+// no mar, e pelos raios de sol.
+export const CLOUDS = /* glsl */ `
+uniform highp sampler3D u_cloudNoise;
+uniform float u_cloudOn;
+uniform float u_cloudCoverage;
+
+const float CLOUD_BOTTOM = 1500.0;
+const float CLOUD_TOP = 3400.0;
+
+float cloudRemap(float v, float a, float b, float c, float d) {
+  return c + (v - a) / (b - a) * (d - c);
+}
+
+vec3 cloudOffset() {
+  return vec3(u_windDir.x, 0.0, u_windDir.y) * u_time * (6.0 + u_windSpeed * 0.8);
+}
+
+// Densidade da nuvem num ponto (0 = céu limpo). detail liga a erosão fina.
+float cloudDensity(vec3 p, bool detail) {
+  float hf = (p.y - CLOUD_BOTTOM) / (CLOUD_TOP - CLOUD_BOTTOM);
+  if (hf <= 0.0 || hf >= 1.0) return 0.0;
+  vec3 q = p + cloudOffset();
+  float base = texture(u_cloudNoise, q / 7000.0).r;
+  // Base reta e topo arredondado (cúmulos); na tempestade a camada fica mais alta e cheia.
+  float bottom = smoothstep(0.0, 0.12, hf);
+  float top = 1.0 - smoothstep(mix(0.35, 0.75, u_storm), 1.0, hf);
+  float big = texture(u_cloudNoise, q / 26000.0 + 0.3).b;
+  float cov = clamp(u_cloudCoverage + (big - 0.5) * 0.35, 0.0, 1.0);
+  float d = cloudRemap(base * bottom * top, 1.0 - cov, 1.0, 0.0, 1.0);
+  if (d <= 0.0) return 0.0;
+  if (detail) {
+    float det = texture(u_cloudNoise, q / 1300.0 + vec3(0.0, u_time * 0.0015, 0.0)).g;
+    d = cloudRemap(d, det * mix(0.45, 0.25, hf), 1.0, 0.0, 1.0);
+  }
+  return clamp(d, 0.0, 1.0);
+}
+
+// Quanto da luz do sol passa pelas nuvens até um ponto do chão ou do mar.
+float cloudShadow(vec3 p) {
+  if (u_cloudOn < 0.5 || u_sunDir.y <= 0.03) return 1.0;
+  vec3 q = p + u_sunDir * ((2100.0 - p.y) / u_sunDir.y);
+  float d = cloudDensity(q, false);
+  return mix(0.25, 1.0, exp(-d * 5.0));
 }
 `;

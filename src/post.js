@@ -86,6 +86,8 @@ void main() {
 const COMPOSITE_FS = `${HEADER}
 uniform sampler2D u_scene;
 uniform sampler2D u_bloom;
+uniform sampler2D u_rays;      // raios de sol (meia resolução)
+uniform float u_raysStrength;
 uniform float u_exposure;
 uniform float u_bloomStrength;
 uniform float u_saturation;
@@ -110,7 +112,7 @@ float hash(vec2 p) {
 }
 
 void main() {
-  vec3 hdr = texture(u_scene, v_uv).rgb * u_exposure;
+  vec3 hdr = (texture(u_scene, v_uv).rgb + texture(u_rays, v_uv).rgb * u_raysStrength) * u_exposure;
   hdr += texture(u_bloom, v_uv).rgb * u_bloomStrength;
   hdr *= u_tint;
   hdr *= 1.0 + u_lightning * 0.3;
@@ -179,16 +181,19 @@ export class PostProcess {
     this.targets = null;
   }
 
-  // Cria (ou recria, quando a janela muda de tamanho) as texturas intermediárias.
-  resize(width, height) {
-    if (width === this.width && height === this.height) return;
+  // Cria (ou recria, quando a janela ou a qualidade muda) as texturas
+  // intermediárias. cloudWidth: largura da imagem das nuvens.
+  resize(width, height, cloudWidth = 320) {
+    const cw = Math.max(16, Math.min(cloudWidth, width));
+    if (width === this.width && height === this.height && cw === this.cloudWidth) return;
     const gl = this.gl;
     if (this.targets) {
       const t = this.targets;
-      [t.hdr, t.copy, t.ldr, ...t.bloom].forEach((rt) => rt.dispose());
+      [t.hdr, t.copy, t.ldr, t.clouds, t.rays, ...t.bloom].forEach((rt) => rt.dispose());
     }
     this.width = width;
     this.height = height;
+    this.cloudWidth = cw;
     const hdrOpts = { internalFormat: gl.RGBA16F, type: gl.HALF_FLOAT };
     const bloom = [];
     let w = Math.max(1, width >> 1);
@@ -198,14 +203,35 @@ export class PostProcess {
       w = Math.max(1, w >> 1);
       h = Math.max(1, h >> 1);
     }
+    const ch = Math.max(8, Math.round((cw * height) / width));
     this.targets = {
       hdr: createRenderTarget(gl, width, height, { ...hdrOpts, depth: true }),
       copy: createRenderTarget(gl, width, height, hdrOpts),
       ldr: createRenderTarget(gl, width, height, {
         internalFormat: gl.RGBA8, type: gl.UNSIGNED_BYTE,
       }),
+      clouds: createRenderTarget(gl, cw, ch, hdrOpts),
+      rays: createRenderTarget(gl, Math.max(1, width >> 1), Math.max(1, height >> 1), hdrOpts),
       bloom,
     };
+    // Começa sem raios de sol (preto) até o primeiro passe.
+    this.clear(this.targets.rays, [0, 0, 0, 1]);
+  }
+
+  clear(target, color) {
+    const gl = this.gl;
+    gl.bindFramebuffer(gl.FRAMEBUFFER, target.fb);
+    gl.viewport(0, 0, target.width, target.height);
+    gl.clearColor(color[0], color[1], color[2], color[3]);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+  }
+
+  get cloudTarget() {
+    return this.targets.clouds;
+  }
+
+  get raysTarget() {
+    return this.targets.rays;
   }
 
   get sceneTarget() {
@@ -263,6 +289,8 @@ export class PostProcess {
     this.pass(ldr, this.composite, {
       u_scene: hdr.color,
       u_bloom: bloom[0].color,
+      u_rays: this.targets.rays.color,
+      u_raysStrength: params.raysStrength || 0,
       u_exposure: params.exposure,
       u_bloomStrength: params.bloomStrength,
       u_saturation: params.saturation,

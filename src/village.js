@@ -169,6 +169,8 @@ export function buildProps(island, seed = 5) {
 
   // ------------------------------------------------------------------ cais e barcos
   const boats = [];
+  const people = []; // [x, y, z, direção, tipo, fase, a, b]
+  const headingOf = (dx, dz) => Math.atan2(dx, dz); // direção em que a pessoa olha
   {
     const theta = BAY_ANGLE + 0.11;
     const ang = facingSea(theta);
@@ -200,6 +202,18 @@ export function buildProps(island, seed = 5) {
       b.color = [0.12, 0.13, 0.14];
     }
     b.setTransform();
+    // Pescadores na ponta do cais (em T) olhando para o mar, e dois na lateral.
+    const pierPoint = (lx, ls) => [x + lx * Math.cos(ang) - ls * Math.sin(ang), z + lx * Math.sin(ang) + ls * Math.cos(ang)];
+    const seaward = headingOf(-Math.sin(ang), Math.cos(ang));
+    const sideways = headingOf(Math.cos(ang), Math.sin(ang));
+    for (const lx of [-7.5, -3.5, 2.5, 6.8]) {
+      const [px, pz] = pierPoint(lx, length - 0.7);
+      people.push([px, deckY, pz, seaward + (rand() - 0.5) * 0.3, 1, rand(), 0, 0]);
+    }
+    for (const [lx, ls, h] of [[1.3, 40, sideways], [-1.3, 58, sideways + Math.PI]]) {
+      const [px, pz] = pierPoint(lx, ls);
+      people.push([px, deckY, pz, h, 1, rand(), 0, 0]);
+    }
     // barcos amarrados dos dois lados
     for (let i = 0; i < 6; i++) {
       const s = 14 + i * 11 + rand() * 3;
@@ -216,7 +230,52 @@ export function buildProps(island, seed = 5) {
     if (heightAt(x, z) > -1.5) continue;
     boats.push({ x, z, ang: rand() * Math.PI * 2, len: 5.5 + rand() * 4 });
   }
-  boats.forEach((bt, i) => addBoat(b, bt, HULL_COLORS[i % HULL_COLORS.length]));
+  boats.forEach((bt, i) => {
+    const boat = addBoat(b, bt, HULL_COLORS[i % HULL_COLORS.length]);
+    // Metade dos barcos fundeados tem um pescador sentado no banco.
+    if (i >= 6 && rand() < 0.6) {
+      const along = -0.1 * boat.len;
+      const px = boat.x - Math.sin(boat.ang) * along;
+      const pz = boat.z + Math.cos(boat.ang) * along;
+      people.push([px, boat.seatY, pz, -boat.ang + Math.PI / 2 * (rand() < 0.5 ? 1 : -1), 2, rand(), boat.x, boat.z]);
+    }
+  });
+  // Jangadas velejando e fundeadas na enseada, cada uma com seu jangadeiro.
+  const SAILS = [[0.92, 0.9, 0.84], [0.95, 0.93, 0.88], [0.85, 0.35, 0.2], [0.3, 0.5, 0.75], [0.93, 0.8, 0.45]];
+  let jangadas = 0;
+  for (let tries = 0; tries < 60 && jangadas < 5; tries++) {
+    const theta = BAY_ANGLE + (rand() - 0.5) * 0.9;
+    const [jx, jz] = at(theta, -(70 + rand() * 260));
+    if (heightAt(jx, jz) > -2) continue;
+    if (boats.some((bt) => Math.hypot(bt.x - jx, bt.z - jz) < 18)) continue;
+    const jang = addJangada(b, { x: jx, z: jz, ang: rand() * Math.PI * 2, len: 5.2 + rand() * 1.3 }, SAILS[jangadas % SAILS.length]);
+    boats.push({ x: jx, z: jz, ang: jang.ang, len: jang.len });
+    const along = -0.3 * jang.len;
+    people.push([jx - Math.sin(jang.ang) * along, jang.seatY - 0.3, jz + Math.cos(jang.ang) * along,
+      -jang.ang + (rand() - 0.5) * 0.6, 2, rand(), jx, jz]);
+    jangadas++;
+  }
+
+  // Gente andando pela rua da orla, pela praça e pela areia.
+  const walk = (theta, inland, lengthM, dirSign = 1) => {
+    const [wx, wz] = at(theta, inland);
+    const [nx, nz] = at(theta + 0.002 * dirSign, inland);
+    people.push([wx, 0, wz, headingOf(nx - wx, nz - wz), 0, rand(), lengthM, 0]);
+  };
+  for (let i = 0; i < 16; i++) {
+    const theta = BAY_ANGLE + (rand() * 2 - 1) * (VILLAGE_SPAN - 0.12);
+    walk(theta, 15.2 + rand() * 4.6, 14 + rand() * 26, rand() < 0.5 ? 1 : -1);
+  }
+  for (let i = 0; i < 5; i++) {
+    const theta = BAY_ANGLE + (rand() - 0.5) * PLAZA.half * 1.4;
+    const [wx, wz] = at(theta, PLAZA.inner + 3 + rand() * 20);
+    const a = rand() * Math.PI * 2;
+    people.push([wx, 0, wz, a, 0, rand(), 4 + rand() * 6, 0]);
+  }
+  for (let i = 0; i < 7; i++) {
+    const theta = BAY_ANGLE + (rand() * 2 - 1) * (VILLAGE_SPAN + 0.25);
+    walk(theta, 2.5 + rand() * 5, 20 + rand() * 40, rand() < 0.5 ? 1 : -1);
+  }
 
   // ------------------------------------------------------------------ farol
   const [lhx, lhy, lhz] = island.lighthouse;
@@ -254,6 +313,19 @@ export function buildProps(island, seed = 5) {
         if (d < fr + 3) near = Math.max(near, 1 - smoothstep(fr - 3, fr + 3, d));
       }
       mask[k + 3] = Math.round(255 * near);
+      // b: quanta grama cresce aqui (longe da praia, em chão pouco inclinado,
+      // fora das ruas, da trilha e do pé das casas)
+      if (inland > 10) {
+        const e = 2;
+        const gx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
+        const gz = (heightAt(x, z + e) - heightAt(x, z - e)) / (2 * e);
+        const slope = 1 - 1 / Math.sqrt(1 + gx * gx + gz * gz);
+        const wobble = shape.noise(x / 55 + 3.3, z / 55 - 1.7) * 8 + shape.noise(x / 13, z / 13) * 3;
+        let grass = smoothstep(16, 30, inland + wobble) * (1 - smoothstep(0.35, 0.55, slope));
+        grass *= (1 - mask[k] / 255) * (1 - mask[k + 1] / 255) * (1 - near * 0.85);
+        grass *= 0.75 + 0.25 * (shape.noise(x / 24 - 5.1, z / 24 + 2.2) * 0.5 + 0.5);
+        mask[k + 2] = Math.round(255 * clamp(grass, 0, 1));
+      }
     }
   }
   const maskAt = (x, z, ch) => {
@@ -305,6 +377,7 @@ export function buildProps(island, seed = 5) {
 
   return {
     geometry: b.build(),
+    people: new Float32Array(people.flat()),
     mask,
     maskRes: res,
     lampHeight,
@@ -344,61 +417,120 @@ function pathPoints(from, to, island, steps) {
   return pts;
 }
 
-// Barco de pesca: casco afilado na proa, faixa colorida, pequena cabine.
+// Barco de pesca de madeira: casco aberto com bojo arredondado, borda
+// (alcatrifa) mais alta na proa, faixa colorida, fundo escuro, bancos,
+// assoalho, motor de popa e, nos maiores, uma casaria.
 function addBoat(b, { x, z, ang, len }, color) {
   const first = b.e.length;
   b.setTransform(x, 0, z, ang);
   b.aux = 0;
-  const W = len * 0.3;
-  const D = len * 0.17;
-  const sections = [0, 0.12, 0.45, 0.75, 0.92, 1];
-  const halfW = (t) => (t < 0.45 ? 0.85 + 0.15 * (t / 0.45) : Math.cos(((t - 0.45) / 0.55) * Math.PI * 0.5) ** 0.8) * W / 2;
-  const top = (t) => D * (1 + 0.25 * smoothstep(0.6, 1, t));
-  // perfil da seção: borda, quina, quilha
-  const ring = (t) => {
-    const w = halfW(t);
-    const zz = (t - 0.5) * len;
-    return [
-      [w, top(t), zz],
-      [w * 0.85, D * 0.25, zz],
-      [0, -D * 0.25, zz],
-      [-w * 0.85, D * 0.25, zz],
-      [-w, top(t), zz],
-    ];
+  const W = len * 0.32;
+  const D = len * 0.15;
+  const N = 14;
+  const stations = Array.from({ length: N + 1 }, (_, i) => i / N);
+  // meia largura ao longo do comprimento (t = 0 popa, t = 1 proa)
+  const halfW = (t) => {
+    if (t < 0.5) return (0.78 + 0.22 * Math.sin((t / 0.5) * Math.PI * 0.5)) * W / 2;
+    return Math.cos(((t - 0.5) / 0.5) * Math.PI * 0.5) ** 0.75 * W / 2 + 0.02;
   };
-  for (let s = 0; s < sections.length - 1; s++) {
-    const r0 = ring(sections[s]);
-    const r1 = ring(sections[s + 1]);
-    for (let k = 0; k < 4; k++) {
-      b.color = k === 0 || k === 3 ? color : [0.93, 0.92, 0.88];
-      if (k === 1 || k === 2) b.color = [0.1, 0.1, 0.12];
+  const sheer = (t) => D * (1 + 0.35 * smoothstep(0.55, 1, t) + 0.08 * (1 - smoothstep(0, 0.2, t)));
+  const keel = (t) => -D * 0.35 * (1 - 0.6 * smoothstep(0.75, 1, t));
+  // Perfil de cada seção, da borda de um lado à do outro (7 pontos, bojo redondo).
+  const PROFILE = [[1, 1], [0.99, 0.62], [0.93, 0.3], [0.76, 0.05], [0.5, -0.4], [0.22, -0.8], [0, -1]];
+  const ring = (t, shrink = 1) => {
+    const w = halfW(t) * shrink;
+    const top = sheer(t);
+    const bot = keel(t);
+    const zz = (t - 0.5) * len;
+    const side = PROFILE.map(([fx, fy]) => [w * fx, bot + (top - bot) * (fy * 0.5 + 0.5), zz]);
+    const other = side.slice(0, -1).reverse().map(([px, py, pz]) => [-px, py, pz]);
+    return [...side, ...other]; // 13 pontos
+  };
+  const white = [0.92, 0.91, 0.87];
+  const bottomPaint = [0.08, 0.09, 0.1];
+  const inside = [0.5, 0.38, 0.25];
+  const bandColor = (k) => {
+    // 0-1 e 11-12: faixa colorida; 2-3 e 9-10: branco; o resto, fundo escuro
+    const j = Math.min(k, 11 - k);
+    if (j <= 0) return color;
+    if (j <= 2) return white;
+    return bottomPaint;
+  };
+  for (let s = 0; s < N; s++) {
+    const r0 = ring(stations[s]);
+    const r1 = ring(stations[s + 1]);
+    const i0 = ring(stations[s], 0.9);
+    const i1 = ring(stations[s + 1], 0.9);
+    for (let k = 0; k < 12; k++) {
       const a0 = r0[k], a1 = r0[k + 1], c0 = r1[k], c1 = r1[k + 1];
-      const nn = norm(crossV(subV(c0, a0), subV(a1, a0))); // aponta para fora do casco
+      const nn = norm(crossV(subV(c0, a0), subV(a1, a0)));
+      b.color = bandColor(k);
       b.tri(a0, c0, a1, nn, nn, nn, MAT.HULL);
       b.tri(a1, c0, c1, nn, nn, nn, MAT.HULL);
+      // lado de dentro (madeira à vista), só acima do assoalho
+      if (k < 3 || k > 8) {
+        const ia0 = i0[k], ia1 = i0[k + 1], ic0 = i1[k], ic1 = i1[k + 1];
+        const ni = norm(crossV(subV(ia1, ia0), subV(ic0, ia0)));
+        b.color = inside;
+        b.tri(ia0, ia1, ic0, ni, ni, ni, MAT.HULL);
+        b.tri(ia1, ic1, ic0, ni, ni, ni, MAT.HULL);
+      }
     }
-    // convés
-    b.color = [0.55, 0.42, 0.28];
+    // borda (alcatrifa) ligando o casco de fora ao de dentro
+    b.color = color;
     const up = [0, 1, 0];
-    b.tri(r0[0], r0[4], r1[0], up, up, up, MAT.HULL);
-    b.tri(r1[0], r0[4], r1[4], up, up, up, MAT.HULL);
+    for (const k of [0, 12]) {
+      b.tri(r0[k], r1[k], i0[k], up, up, up, MAT.HULL);
+      b.tri(i0[k], r1[k], i1[k], up, up, up, MAT.HULL);
+    }
+    // assoalho
+    b.color = [0.42, 0.31, 0.2];
+    const fl = (r, side) => [r[side][0] * 0.95, D * 0.33, r[side][2]];
+    b.tri(fl(i0, 3), fl(i0, 9), fl(i1, 3), up, up, up, MAT.HULL);
+    b.tri(fl(i1, 3), fl(i0, 9), fl(i1, 9), up, up, up, MAT.HULL);
   }
   // espelho de popa
   const rs = ring(0);
   b.color = color;
   const back = [0, 0, -1];
-  b.tri(rs[0], rs[1], rs[4], back, back, back, MAT.HULL);
-  b.tri(rs[1], rs[3], rs[4], back, back, back, MAT.HULL);
-  b.tri(rs[1], rs[2], rs[3], back, back, back, MAT.HULL);
-  // cabine
-  b.color = [0.94, 0.93, 0.9];
-  const cl = len * 0.22;
-  b.box(-W * 0.3, D, -len * 0.25, W * 0.3, D + 1.4, -len * 0.25 + cl, MAT.HULL);
-  b.color = color;
-  b.box(-W * 0.34, D + 1.4, -len * 0.27, W * 0.34, D + 1.5, -len * 0.23 + cl, MAT.HULL);
-  // mastro
-  b.color = [0.3, 0.25, 0.2];
-  b.frustum(0, len * 0.1, D, D + len * 0.55, 0.06, 0.04, 5, MAT.HULL);
+  for (let k = 1; k < 12; k++) {
+    if (k === 6) continue;
+    b.tri(rs[6], rs[k], rs[k + 1], back, back, back, MAT.HULL);
+  }
+  b.tri(rs[6], rs[0], rs[1], back, back, back, MAT.HULL);
+  // bancos
+  b.color = [0.45, 0.33, 0.21];
+  for (const t of [0.32, 0.58]) {
+    const w = halfW(t) * 0.88;
+    const zz = (t - 0.5) * len;
+    b.box(-w, D * 0.62, zz - 0.14, w, D * 0.7, zz + 0.14, MAT.HULL);
+  }
+  // motor de popa
+  b.color = [0.12, 0.12, 0.13];
+  const mz = -len / 2 - 0.12;
+  b.box(-0.17, D * 0.9, mz - 0.45, 0.17, D * 0.9 + 0.42, mz, MAT.HULL);
+  b.color = [0.85, 0.84, 0.8];
+  b.box(-0.16, D * 0.9 + 0.42, mz - 0.44, 0.16, D * 0.9 + 0.5, mz - 0.01, MAT.HULL);
+  b.color = [0.2, 0.2, 0.21];
+  b.beam([0, D * 0.9, mz - 0.25], [0, keel(0) - 0.25, mz - 0.25], 0.05, 5, MAT.HULL);
+  // rede enrolada e boias laranja no assoalho
+  b.color = [0.3, 0.33, 0.28];
+  b.dome(0.1, D * 0.33, len * 0.08, Math.min(0.55, W * 0.28), 7, 2, MAT.HULL);
+  b.color = [0.95, 0.4, 0.06];
+  b.dome(-W * 0.22, D * 0.33, -len * 0.05, 0.18, 6, 3, MAT.HULL);
+  b.dome(W * 0.2, D * 0.33, len * 0.2, 0.16, 6, 3, MAT.HULL);
+  if (len > 7.5) {
+    // casaria pequena e mastro
+    b.color = [0.94, 0.93, 0.9];
+    const cl = len * 0.2;
+    b.box(-W * 0.3, D * 0.6, -len * 0.22, W * 0.3, D + 1.35, -len * 0.22 + cl, MAT.HULL);
+    b.color = color;
+    b.box(-W * 0.34, D + 1.35, -len * 0.24, W * 0.34, D + 1.45, -len * 0.2 + cl, MAT.HULL);
+    b.color = [0.1, 0.12, 0.14];
+    b.box(-W * 0.31, D + 0.6, -len * 0.22 + cl - 0.02, W * 0.31, D + 1.1, -len * 0.22 + cl + 0.01, MAT.HULL);
+    b.color = [0.3, 0.25, 0.2];
+    b.beam([0, D + 1.45, -len * 0.1], [0, D + len * 0.6, -len * 0.1], 0.06, 5, MAT.HULL, 0.035);
+  }
   b.setTransform();
   // Nos barcos, u e v guardam o centro do barco: o shader faz o barco subir,
   // descer e inclinar junto com a água naquele ponto.
@@ -406,6 +538,117 @@ function addBoat(b, { x, z, ang, len }, color) {
     b.e[k + 1] = x;
     b.e[k + 2] = z;
   }
+  return { x, z, ang, len, seatY: D * 0.66 };
+}
+
+// Jangada do Nordeste: troncos amarrados, banco, mastro e vela triangular.
+function addJangada(b, { x, z, ang, len }, sailColor) {
+  const first = b.e.length;
+  b.setTransform(x, 0, z, ang);
+  b.aux = 0;
+  const logs = 6;
+  const r = 0.15;
+  b.color = [0.55, 0.42, 0.28];
+  for (let i = 0; i < logs; i++) {
+    const lx = (i - (logs - 1) / 2) * r * 1.9;
+    const front = len / 2 - Math.abs(lx) * 0.6;
+    b.beam([lx, 0.06, -len / 2], [lx, 0.06 + 0.15 * (1 - Math.abs(lx)), front], r, 7, MAT.HULL, r * 0.8);
+  }
+  const deck = 0.22;
+  b.color = [0.47, 0.35, 0.22];
+  b.box(-0.55, deck, -len * 0.3, 0.55, deck + 0.35, -len * 0.3 + 0.35, MAT.HULL); // banco do mestre
+  b.box(-0.6, deck, len * 0.12, 0.6, deck + 0.08, len * 0.12 + 0.4, MAT.HULL); // banco de vela
+  // mastro, levemente inclinado para trás, e retranca
+  const mastFoot = [0, deck, len * 0.18];
+  const mastTop = [0, deck + len * 1.05, len * 0.1];
+  b.color = [0.32, 0.25, 0.18];
+  b.beam(mastFoot, mastTop, 0.07, 6, MAT.HULL, 0.04);
+  const boomFoot = [0, deck + 0.9, len * 0.17];
+  const boomEnd = [0.15, deck + 0.75, -len * 0.42];
+  b.beam(boomFoot, boomEnd, 0.04, 5, MAT.HULL);
+  b.setTransform();
+  for (let k = first; k < b.e.length; k += 4) {
+    b.e[k + 1] = x;
+    b.e[k + 2] = z;
+  }
+
+  // Vela: triângulo entre o mastro e a ponta da retranca, com barriga do vento.
+  const sailFirst = b.e.length;
+  b.setTransform(x, 0, z, ang);
+  b.color = sailColor;
+  const A = [mastFoot[0], boomFoot[1], mastFoot[2] - 0.02];
+  const B = mastTop;
+  const C = boomEnd;
+  const steps = 7;
+  const point = (i, j) => {
+    // grade de triângulos: i anda do mastro para a ponta da retranca, j sobe o mastro
+    const u = i / steps;
+    const v = j / steps;
+    const w0 = 1 - u - v;
+    const p = [0, 1, 2].map((k) => A[k] + (C[k] - A[k]) * u + (B[k] - A[k]) * v);
+    p[0] += 27 * u * v * Math.max(w0, 0) * len * 0.05 + u * len * 0.03;
+    return { p, w: u };
+  };
+  const nrm = (p0, p1, p2) => norm(crossV(subV(p1.p, p0.p), subV(p2.p, p0.p)));
+  for (let i = 0; i < steps; i++) {
+    for (let j = 0; j < steps - i; j++) {
+      const p00 = point(i, j);
+      const p10 = point(i + 1, j);
+      const p01 = point(i, j + 1);
+      const quad = [[p00, p10, p01]];
+      if (j < steps - i - 1) quad.push([p10, point(i + 1, j + 1), p01]);
+      for (const [q0, q1, q2] of quad) {
+        const n = nrm(q0, q1, q2);
+        for (const q of [q0, q1, q2]) {
+          b.aux = q.w;
+          b.vertex(q.p, n, MAT.SAIL, 0, 0);
+        }
+      }
+    }
+  }
+  b.aux = 0;
+  b.setTransform();
+  for (let k = sailFirst; k < b.e.length; k += 4) {
+    b.e[k + 1] = x;
+    b.e[k + 2] = z;
+  }
+  return { x, z, ang, len, seatY: deck + 0.35 };
+}
+
+// Uma pessoa em pé, de frente para +z, com os pés em y = 0. Cada parte do
+// corpo vai com seu número no lugar do material (0 cabeça, 1 tronco,
+// 2 braço esquerdo, 3 braço direito, 4 e 5 pernas, 6 chapéu, 7 vara de pesca).
+export function personGeometry() {
+  const b = new Builder();
+  b.color = [1, 1, 1];
+  b.box(-0.1, 1.5, -0.105, 0.1, 1.73, 0.11, 0); // cabeça
+  b.box(-0.045, 1.44, -0.05, 0.045, 1.52, 0.05, 0); // pescoço
+  b.box(-0.2, 0.9, -0.11, 0.2, 1.46, 0.12, 1); // tronco
+  b.box(0.205, 0.74, -0.055, 0.3, 1.43, 0.055, 2); // braço esquerdo
+  b.box(-0.3, 0.74, -0.055, -0.205, 1.43, 0.055, 3); // braço direito
+  for (const [side, part] of [[1, 4], [-1, 5]]) {
+    const x0 = side > 0 ? 0.02 : -0.18;
+    b.box(x0, 0.07, -0.08, x0 + 0.16, 0.93, 0.08, part);
+    b.box(x0 + 0.01, 0, -0.07, x0 + 0.15, 0.08, 0.17, part); // pé
+  }
+  b.frustum(0, 0, 1.69, 1.71, 0.25, 0.25, 10, 6, true); // aba do chapéu
+  b.frustum(0, 0, 1.71, 1.84, 0.13, 0.11, 10, 6, true);
+  // Vara de pesca: desenhada já na posição final (braço erguido) e girada de
+  // volta para a posição do braço em repouso; o shader gira o braço e a vara juntos.
+  const shoulder = [0, 1.42, 0];
+  const armUp = -1.15;
+  const rot = (p, a) => {
+    const c = Math.cos(a);
+    const s = Math.sin(a);
+    const v = [p[0] - shoulder[0], p[1] - shoulder[1], p[2] - shoulder[2]];
+    return [shoulder[0] + v[0], shoulder[1] + v[1] * c - v[2] * s, shoulder[2] + v[1] * s + v[2] * c];
+  };
+  const hand = rot([-0.25, 0.76, 0], armUp);
+  const tip = [hand[0] - 0.1, hand[1] + 1.6, hand[2] + 2.2];
+  const butt = [hand[0], hand[1] - 0.25, hand[2] - 0.3];
+  b.beam(rot(butt, -armUp), rot(tip, -armUp), 0.022, 4, 7, 0.006);
+  const g = b.build();
+  return g;
 }
 
 const subV = (a, c) => [a[0] - c[0], a[1] - c[1], a[2] - c[2]];

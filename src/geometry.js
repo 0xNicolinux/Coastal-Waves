@@ -16,6 +16,7 @@ export const MAT = {
   BARK: 9, // tronco
   HULL: 10, // casco de barco, balança na água
   CANOPY: 11, // copa de árvore
+  SAIL: 12, // vela de pano: tremula; u, v guardam o centro do barco, w a folga
 };
 
 export class Builder {
@@ -118,6 +119,35 @@ export class Builder {
       if (capTop) {
         this.tri([cx, y1, cz], t1, t0, [0, 1, 0], [0, 1, 0], [0, 1, 0], mat, [0, y1], [0, y1], [0, y1]);
       }
+    }
+  }
+
+  // Cilindro (ou cone, se r1 for diferente de r0) entre dois pontos quaisquer.
+  // u dá a volta (em metros), v vai ao longo do eixo (em metros).
+  beam(a, c, r0, seg, mat, r1 = r0) {
+    const axis = sub(c, a);
+    const len = Math.hypot(axis[0], axis[1], axis[2]) || 1;
+    const d = [axis[0] / len, axis[1] / len, axis[2] / len];
+    const ref = Math.abs(d[1]) < 0.9 ? [0, 1, 0] : [1, 0, 0];
+    const e1 = norm(cross(d, ref));
+    const e2 = cross(d, e1);
+    const slope = (r0 - r1) / len;
+    const ring = (i, r, base) => {
+      const ang = (i / seg) * Math.PI * 2;
+      const cs = Math.cos(ang);
+      const sn = Math.sin(ang);
+      const dir = [e1[0] * cs + e2[0] * sn, e1[1] * cs + e2[1] * sn, e1[2] * cs + e2[2] * sn];
+      const pos = [base[0] + dir[0] * r, base[1] + dir[1] * r, base[2] + dir[2] * r];
+      const n = norm([dir[0] + d[0] * slope, dir[1] + d[1] * slope, dir[2] + d[2] * slope]);
+      return { pos, n, u: (i / seg) * Math.PI * 2 * r0 };
+    };
+    for (let i = 0; i < seg; i++) {
+      const p0 = ring(i, r0, a);
+      const p1 = ring(i + 1, r0, a);
+      const q0 = ring(i, r1, c);
+      const q1 = ring(i + 1, r1, c);
+      this.tri(p0.pos, q0.pos, p1.pos, p0.n, q0.n, p1.n, mat, [p0.u, 0], [q0.u, len], [p1.u, 0]);
+      this.tri(p1.pos, q0.pos, q1.pos, p1.n, q0.n, q1.n, mat, [p1.u, 0], [q0.u, len], [p1.u, len]);
     }
   }
 
@@ -286,4 +316,27 @@ export function beamGeometry(length = 900, radius = 70, seg = 24) {
   const extras = new Float32Array(e);
   extras.size = 1;
   return { positions: new Float32Array(p), normals: new Float32Array(n), extras };
+}
+
+// Um tufo de grama: três folhas com três segmentos cada e uma ponta.
+// Posição: x = lado da folha (-1 a 1), y = altura relativa (0 a 1),
+// z = qual folha. O shader da grama dá forma, tamanho e vento.
+export function grassTuftGeometry(blades = 3, segments = 3) {
+  const pos = [];
+  const idx = [];
+  for (let k = 0; k < blades; k++) {
+    const start = pos.length / 3;
+    for (let s = 0; s < segments; s++) {
+      const y = s / segments;
+      pos.push(-1, y, k, 1, y, k);
+    }
+    pos.push(0, 1, k);
+    for (let s = 0; s < segments - 1; s++) {
+      const a = start + s * 2;
+      idx.push(a, a + 1, a + 2, a + 1, a + 3, a + 2);
+    }
+    const last = start + (segments - 1) * 2;
+    idx.push(last, last + 1, last + 2);
+  }
+  return { positions: new Float32Array(pos), indices: new Uint16Array(idx) };
 }
