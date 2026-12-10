@@ -2,6 +2,8 @@
 
 O jogo já gera todas as texturas por código (veja `src/shaders/materials.js`).
 Esta pasta serve só para trocar alguma delas por uma foto, se você quiser.
+Para soltar texturas com o nome original, sem lista, use a pasta `textures/`
+na raiz do repositório (veja `textures/LEIA-ME.md`).
 
 1. Coloque aqui a imagem com o nome do material: `grama`, `areia`, `rocha`,
    `calcada`, `terra`, `reboco`, `telhado`, `madeira`, `casca`, `tecido` ou

@@ -54,14 +54,15 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
   telhado, madeira, casca de árvore e tecido, cada uma com cor e mapa de relevo.
   São desenhadas por shaders na primeira visita e guardadas no navegador
   (IndexedDB), então das próximas vezes o jogo abre mais rápido. Dá para trocar
-  qualquer uma por uma foto (veja `assets/textures/README.md`).
+  qualquer uma por uma textura baixada: basta soltar os arquivos, com o nome
+  original, na pasta `textures/` (veja `textures/LEIA-ME.md`).
 - **Oclusão de contato** no chão perto das casas e **FXAA** contra serrilhado.
 
 ### Por que não há modelos 3D baixados
 
 Os modelos e texturas são gerados pelo próprio código, então o projeto não depende
 de arquivos de terceiros e continua leve. As texturas podem ser trocadas por fotos
-de licença livre (CC0) pela pasta `assets/textures/`. Para trocar as casas por
+de licença livre (CC0) pela pasta `textures/`. Para trocar as casas por
 modelos prontos, dá para carregar arquivos glTF no lugar da geometria de `src/village.js`.
 
 ## Como abrir

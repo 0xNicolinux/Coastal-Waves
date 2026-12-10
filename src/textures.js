@@ -31,6 +31,106 @@ export const MATERIALS = [
 ];
 
 export const TEXTURE_DIR = 'assets/textures/';
+// Pasta onde dá para soltar texturas baixadas com o nome original.
+export const REPO_TEXTURE_DIR = 'textures/';
+
+// Palavras dos nomes de arquivo (em inglês, como vêm dos sites de texturas)
+// e o material de cada uma. A ordem importa: "roof_tiles" é telhado e
+// "stone_wall" é muro, não rocha.
+const KEYWORDS = [
+  [/^(roof|rooftiles?|roofing|shingles?)$/, 'telhado'],
+  [/^bark$/, 'casca'],
+  [/^bricks?$|^brickwall$|^stonewall$|^masonry$/, 'muro'],
+  [/^(cobble|cobblestones?|cobbles|paving|pavement|setts?)$/, 'calcada'],
+  [/^(plaster|stucco|render|painted)$/, 'reboco'],
+  [/^(wood|wooden|planks?|timber|boards?)$/, 'madeira'],
+  [/^(sand|beach|dune)$/, 'areia'],
+  [/^(grass|lawn|meadow|turf)$/, 'grama'],
+  [/^(dirt|soil|mud|ground|earth|gravel)$/, 'terra'],
+  [/^(fabric|cloth|canvas|linen|cotton|burlap)$/, 'tecido'],
+  [/^(rocks?|rocky|cliff|cliffs|stone|stones|boulders?|granite)$/, 'rocha'],
+];
+
+function stripAccents(text) {
+  return text.normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+}
+
+// Descobre material e tipo de imagem pelo caminho, por exemplo
+// "rocha/cliff_rocks_08_baseColor_2k.png" ou "bark_09_normal_gl_2k.png".
+// Uma pasta ou arquivo com o nome do material em português tem prioridade.
+// Mapas que o jogo não usa (rugosidade, oclusão, altura, metal) ficam de fora.
+export function classifyTexture(path) {
+  const none = { layer: -1, kind: '' };
+  const clean = stripAccents(String(path)).toLowerCase();
+  if (!/\.(jpe?g|png|webp)$/.test(clean)) return none;
+  const parts = clean.split('/');
+  const file = parts.pop().replace(/\.[a-z]+$/, '');
+  const tokens = file.split(/[^a-z0-9]+/).filter(Boolean);
+
+  let kind = '';
+  if (/normal_?dx|nor_?dx|normaldirectx|normal_directx/.test(file)) kind = 'normal_dx';
+  else if (/normal|(^|_)nor(_|$)|(^|_)nrm(_|$)/.test(file)) kind = 'normal_gl';
+  else if (tokens.some((t) => /^(basecolou?r|albedo|diff|diffuse|colou?r|col|base)$/.test(t))
+    || /base_?colou?r/.test(file)) kind = 'color';
+  else if (MATERIALS.includes(file)) kind = 'color';
+  if (!kind) return none;
+
+  let layer = -1;
+  for (const name of [...parts.reverse(), ...tokens]) {
+    const i = MATERIALS.indexOf(name);
+    if (i >= 0) {
+      layer = i;
+      break;
+    }
+  }
+  if (layer < 0) {
+    // "Ground054" (ambientCG) vira "ground".
+    const words = tokens.map((t) => t.replace(/[0-9]+$/, '')).filter(Boolean);
+    const joined = words.join('');
+    for (const [re, material] of KEYWORDS) {
+      if (words.some((t) => re.test(t)) || re.test(joined)) {
+        layer = MATERIALS.indexOf(material);
+        break;
+      }
+    }
+  }
+  return layer < 0 ? none : { layer, kind };
+}
+
+async function readManifest(dir) {
+  try {
+    const res = await fetch(`${dir}manifest.json`, { cache: 'no-cache' });
+    if (!res.ok) return [];
+    const list = await res.json();
+    return Array.isArray(list) ? list.map(String) : [];
+  } catch {
+    return [];
+  }
+}
+
+// Lista os arquivos da pasta textures/. No GitHub Pages pergunta ao próprio
+// GitHub o que há no repositório, então basta soltar os arquivos lá. Rodando
+// em outro lugar (ou se o GitHub não responder), usa textures/manifest.json.
+async function listRepoTextures() {
+  const host = typeof location !== 'undefined' ? location.hostname : '';
+  if (host.endsWith('.github.io')) {
+    const owner = host.slice(0, -'.github.io'.length);
+    const first = location.pathname.split('/').filter(Boolean)[0];
+    const repo = first && !first.includes('.') ? first : host;
+    try {
+      const res = await fetch(`https://api.github.com/repos/${owner}/${repo}/git/trees/HEAD?recursive=1`);
+      if (res.ok) {
+        const tree = await res.json();
+        return (tree.tree || [])
+          .filter((e) => e.type === 'blob' && e.path.startsWith(REPO_TEXTURE_DIR))
+          .map((e) => e.path.slice(REPO_TEXTURE_DIR.length));
+      }
+    } catch {
+      // segue para o manifest
+    }
+  }
+  return readManifest(REPO_TEXTURE_DIR);
+}
 
 const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
 
@@ -238,39 +338,69 @@ export class MaterialTextures {
     return true;
   }
 
-  // Fotos opcionais listadas em assets/textures/manifest.json.
-  async loadPhotos(dir = TEXTURE_DIR) {
-    let list;
-    try {
-      const res = await fetch(`${dir}manifest.json`, { cache: 'no-cache' });
-      if (!res.ok) return;
-      list = await res.json();
-    } catch {
-      return;
+  // Fotos opcionais. Primeiro as de assets/textures (manifest.json), depois as
+  // soltas na pasta textures/ do repositório, que ganham das primeiras.
+  async loadPhotos() {
+    const found = new Map(); // "camada:tipo" -> endereço
+    const add = (list) => {
+      for (const item of list) {
+        const key = `${item.layer}:${item.kind}`;
+        if (!found.has(key) || item.override) found.set(key, item);
+      }
+    };
+    add((await readManifest(TEXTURE_DIR)).map((file) => ({ ...classifyTexture(file), url: TEXTURE_DIR + file }))
+      .filter((t) => t.layer >= 0));
+    const loose = [];
+    for (const path of await listRepoTextures()) {
+      const t = classifyTexture(path);
+      if (t.layer < 0) continue;
+      loose.push({ ...t, url: REPO_TEXTURE_DIR + path.split('/').map(encodeURIComponent).join('/'), path });
     }
-    if (!Array.isArray(list)) return;
+    // Dentro da pasta textures/, o primeiro em ordem alfabética vale; o relevo
+    // OpenGL vale mais que o DirectX.
+    loose.sort((a, b) => a.path.localeCompare(b.path));
+    const seen = new Set();
+    for (const t of loose) {
+      const key = `${t.layer}:${t.kind}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      add([{ ...t, override: true }]);
+    }
+    for (const layer of new Set([...found.values()].map((t) => t.layer))) {
+      const gl = found.get(`${layer}:normal_gl`);
+      const dx = found.get(`${layer}:normal_dx`);
+      if (gl && dx) found.delete(`${layer}:normal_dx`);
+    }
+
     const gl = this.gl;
     const canvas = document.createElement('canvas');
     canvas.width = this.size;
     canvas.height = this.size;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
     let count = 0;
-    for (const file of list) {
-      const m = /^([a-z]+)(_normal)?\.(jpg|jpeg|png|webp)$/.exec(String(file));
-      if (!m) continue;
-      const layer = MATERIALS.indexOf(m[1]);
-      if (layer < 0) continue;
-      const img = await loadImage(`${dir}${file}`);
-      if (!img) continue;
+    for (const t of found.values()) {
+      const img = await loadImage(t.url);
+      if (!img) {
+        console.warn(`Texturas: não deu para abrir ${t.url}`);
+        continue;
+      }
       ctx.clearRect(0, 0, this.size, this.size);
       ctx.drawImage(img, 0, 0, this.size, this.size);
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, m[2] ? this.normal : this.color);
+      let source = canvas;
+      if (t.kind === 'normal_dx') {
+        // Relevo no formato DirectX: o verde fica invertido.
+        const data = ctx.getImageData(0, 0, this.size, this.size);
+        for (let i = 1; i < data.data.length; i += 4) data.data[i] = 255 - data.data[i];
+        source = data;
+      }
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, t.kind === 'color' ? this.color : this.normal);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
       // Fotos vêm com o topo na primeira linha; vira para o "para cima" da
       // imagem ser +v, como nos mapas de relevo no formato OpenGL.
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, this.size, this.size, 1, gl.RGBA, gl.UNSIGNED_BYTE, canvas);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, t.layer, this.size, this.size, 1, gl.RGBA, gl.UNSIGNED_BYTE, source);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+      console.info(`Texturas: ${MATERIALS[t.layer]} (${t.kind === 'color' ? 'cor' : 'relevo'}) ← ${t.url}`);
       count++;
     }
     if (count > 0) {
