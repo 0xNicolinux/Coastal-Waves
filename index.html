@@ -18,6 +18,19 @@
   </div>
 
   <div id="clock" aria-live="off"></div>
+  <div id="help" role="dialog" aria-modal="false" aria-labelledby="help-title" hidden>
+    <h2 id="help-title">Atalhos</h2>
+    <dl>
+      <dt>Arrastar</dt><dd>girar a câmera</dd>
+      <dt>Botão direito, Shift ou dois dedos</dt><dd>mover pela ilha</dd>
+      <dt>Roda do mouse, pinça, R e F</dt><dd>aproximar e afastar</dd>
+      <dt>W A S D ou setas</dt><dd>andar</dd>
+      <dt>Q e E</dt><dd>girar</dd>
+      <dt>H</dt><dd>modo foto</dd>
+      <dt>P</dt><dd>tirar foto</dd>
+      <dt>?</dt><dd>mostrar ou fechar esta lista</dd>
+    </dl>
+  </div>
   <p id="photo-hint">Modo foto. Aperte H ou Esc para voltar.</p>
 
   <aside id="panel">
@@ -69,7 +82,14 @@
           <button type="button" data-view="farol">Farol</button>
           <button type="button" data-view="marAberto">Mar aberto</button>
         </div>
-        <p class="hint">Arraste para girar, botão direito ou Shift para mover, roda ou pinça para zoom. Teclado: WASD, Q/E, R/F. H esconde a interface.</p>
+        <p class="hint">Arraste para girar, botão direito ou Shift para mover, roda ou pinça para zoom. Teclado: WASD, Q/E, R/F. H esconde a interface, P tira foto.</p>
+      </section>
+
+      <section>
+        <h2>Imagem</h2>
+        <label class="check"><input id="lens" type="checkbox"> Reflexos da lente</label>
+        <label class="check"><input id="sharpen" type="checkbox"> Nitidez extra</label>
+        <button id="shot" type="button" title="Salva uma foto da tela (tecla P)">Tirar foto</button>
       </section>
 
       <section class="row">
@@ -81,6 +101,7 @@
             <option value="alta">Alta</option>
           </select>
         </label>
+        <button id="helpBtn" type="button" title="Atalhos do teclado (tecla ?)">?</button>
         <button id="photo" type="button" aria-pressed="false" title="Esconde a interface (tecla H)">Modo foto</button>
         <span id="fps"></span>
       </section>

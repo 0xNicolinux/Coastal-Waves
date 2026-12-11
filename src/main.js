@@ -67,6 +67,8 @@ const settings = {
   waveScale: 1,
   choppy: 1,
   timeFlow: false,
+  lens: true,     // reflexos e aberração da lente
+  sharpen: true,  // nitidez extra no passe final
   quality: matchMedia('(pointer: coarse)').matches ? 'baixa' : 'media',
 };
 
@@ -447,7 +449,9 @@ function main() {
   }
 
   // ------------------------------------------------------------ interface
+  let shotWanted = false;
   const ui = setupUI({
+    onShot: () => { shotWanted = true; },
     onWeather: debounce(() => ocean.setWeather(weatherParams()), 120),
     onQuality: (q) => applyQuality(q),
     onChoppy: (v) => { ocean.choppy = v; },
@@ -724,6 +728,7 @@ function main() {
       sunScreen = [sx * 0.5 + 0.5, sy2 * 0.5 + 0.5, (1 - smoothstep(0.85, 1.0, inside)) * smoothstep(-0.02, 0.06, sd[1])];
     }
     post.render({
+      lens: settings.lens ? 1 : 0,
       sunScreen,
       sunTint: env.u_sunColor,
       exposure: env.exposure,
@@ -734,13 +739,26 @@ function main() {
       // A noite azulada agora vem da visão noturna (só nas partes escuras).
       tint: [lerp(1.02, 0.98, night), 1.0, lerp(0.97, 1.02, night)],
       scotopic: night,
-      sharpen: 0.45,
+      sharpen: settings.sharpen ? 0.45 : 0,
       vignette: 0.28,
       time,
       lightning: env.u_lightning,
       fxaa: true,
       raysStrength: raysOn ? 1.0 : 0.0,
     });
+    if (shotWanted) {
+      // Foto: lida logo depois de desenhar, antes do navegador limpar a tela.
+      shotWanted = false;
+      const stamp = fmtStamp(settings.hour);
+      canvas.toBlob((blob) => {
+        if (!blob) return;
+        const a = document.createElement('a');
+        a.href = globalThis.URL.createObjectURL(blob);
+        a.download = `coastal-waves-${stamp}.png`;
+        a.click();
+        setTimeout(() => globalThis.URL.revokeObjectURL(a.href), 2000);
+      }, 'image/png');
+    }
 
     requestAnimationFrame(frame);
   }
@@ -773,7 +791,13 @@ function debounce(fn, ms) {
   };
 }
 
-function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
+function fmtStamp(h) {
+  const hh = Math.floor(h);
+  const mm = Math.floor((h - hh) * 60);
+  return `${String(hh).padStart(2, '0')}h${String(mm).padStart(2, '0')}`;
+}
+
+function setupUI({ onWeather, onQuality, onChoppy, onSound, onView, onShot }) {
   const $ = (id) => document.getElementById(id);
   const bindRange = (id, key, fmt, after) => {
     const input = $(id);
@@ -804,6 +828,15 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
   bindRange('waveScale', 'waveScale', (v) => `${v.toFixed(1)}×`);
   bindRange('choppy', 'choppy', (v) => v.toFixed(1), onChoppy);
 
+  for (const key of ['lens', 'sharpen']) {
+    const box = $(key);
+    box.checked = settings[key];
+    box.addEventListener('change', () => { settings[key] = box.checked; saveSettings(); });
+  }
+  $('shot').addEventListener('click', onShot);
+  const help = $('help');
+  const toggleHelp = (show = help.hidden) => { help.hidden = !show; };
+  $('helpBtn').addEventListener('click', () => toggleHelp());
   $('timeFlow').checked = settings.timeFlow;
   $('timeFlow').addEventListener('change', (e) => { settings.timeFlow = e.target.checked; saveSettings(); });
 
@@ -857,7 +890,9 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
   window.addEventListener('keydown', (e) => {
     if (e.target instanceof HTMLInputElement || e.target.tagName === 'SELECT') return;
     if (e.key === 'h' || e.key === 'H') setPhoto(!document.body.classList.contains('photo'));
-    else if (e.key === 'Escape') setPhoto(false);
+    else if (e.key === 'p' || e.key === 'P') onShot();
+    else if (e.key === '?') toggleHelp();
+    else if (e.key === 'Escape') { setPhoto(false); toggleHelp(false); }
   });
 
   // Relógio no canto: hora do jogo e o tempo que faz.

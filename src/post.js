@@ -174,6 +174,7 @@ uniform float u_scotopic;      // 0 de dia, 1 de noite: visão noturna
 uniform vec3 u_sunScreen;      // sol na tela (uv) e se está à frente da câmera
 uniform vec3 u_sunTint;        // cor e força da luz do sol
 uniform float u_aspect;        // largura / altura
+uniform float u_lens;          // 1 liga os efeitos de lente, 0 desliga
 
 // Reflexos internos da lente quando o sol aparece: fantasmas coloridos na
 // linha que vai do sol ao centro da tela, um anel em volta do centro e um
@@ -239,7 +240,7 @@ void main() {
   // Aberração cromática da lente, bem leve: só nos cantos o vermelho e o
   // azul se afastam um pixel ou dois do centro.
   vec2 dc = v_uv - 0.5;
-  vec2 ca = dc * dot(dc, dc) * 0.006;
+  vec2 ca = dc * dot(dc, dc) * 0.006 * u_lens;
   vec3 scene = vec3(texture(u_scene, v_uv + ca).r, texture(u_scene, v_uv).g, texture(u_scene, v_uv - ca).b);
   // Visão noturna (efeito Purkinje): no escuro o olho enxerga com os
   // bastonetes, que veem sem cor e puxado para o azul. Só o que está escuro
@@ -248,7 +249,7 @@ void main() {
   float rods = dot(scene, vec3(0.05, 0.53, 0.42));
   float scot = u_scotopic * (1.0 - smoothstep(0.004, 0.045, lumPre)) * 0.7;
   scene = mix(scene, rods * vec3(0.62, 0.8, 1.18), scot);
-  vec3 hdr = (scene + rays * u_raysStrength + lensFlare(v_uv)) * u_exposure;
+  vec3 hdr = (scene + rays * u_raysStrength + lensFlare(v_uv) * u_lens) * u_exposure;
   hdr += texture(u_bloom, v_uv).rgb * u_bloomStrength;
   hdr *= u_tint;
   hdr *= 1.0 + u_lightning * 0.3;
@@ -552,6 +553,7 @@ export class PostProcess {
       u_sunScreen: params.sunScreen || [0, 0, 0],
       u_sunTint: params.sunTint || [0, 0, 0],
       u_aspect: this.width / Math.max(1, this.height),
+      u_lens: params.lens ?? 1,
     });
     this.pass(null, this.fxaa, {
       u_src: ldr.color, u_texel: [1 / ldr.width, 1 / ldr.height], u_enabled: params.fxaa ? 1 : 0, u_sharpen: params.sharpen || 0,
