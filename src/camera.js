@@ -12,6 +12,9 @@ export class OrbitCamera {
     this.keys = new Set();
     this.pointers = new Map();
     this.lastPinch = null;
+    // Inércia: o giro e o arrasto continuam um pouco depois de soltar o dedo.
+    this.spin = { yaw: 0, pitch: 0, panX: 0, panY: 0, mode: '' };
+    this.lastMove = 0;
     this.bind();
   }
 
@@ -20,6 +23,7 @@ export class OrbitCamera {
     c.addEventListener('contextmenu', (e) => e.preventDefault());
     c.addEventListener('pointerdown', (e) => {
       c.setPointerCapture(e.pointerId);
+      this.spin.yaw = this.spin.pitch = this.spin.panX = this.spin.panY = 0;
       this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY, button: e.button, shift: e.shiftKey });
     });
     c.addEventListener('pointermove', (e) => {
@@ -30,8 +34,22 @@ export class OrbitCamera {
       p.x = e.clientX;
       p.y = e.clientY;
       if (this.pointers.size === 1) {
-        if (p.button === 2 || p.shift) this.pan(dx, dy);
-        else this.rotate(dx, dy);
+        // Velocidade do gesto, suavizada, para a inércia ao soltar.
+        const dt = Math.max((e.timeStamp - this.lastMove) / 1000, 1 / 240);
+        this.lastMove = e.timeStamp;
+        const k = dt > 0.1 ? 1 : 0.35;
+        const sp = this.spin;
+        if (p.button === 2 || p.shift) {
+          this.pan(dx, dy);
+          sp.mode = 'pan';
+          sp.panX = lerp(sp.panX, dx / dt, k);
+          sp.panY = lerp(sp.panY, dy / dt, k);
+        } else {
+          this.rotate(dx, dy);
+          sp.mode = 'rotate';
+          sp.yaw = lerp(sp.yaw, dx / dt, k);
+          sp.pitch = lerp(sp.pitch, dy / dt, k);
+        }
       } else if (this.pointers.size === 2) {
         const [a, b] = [...this.pointers.values()];
         const dist = Math.hypot(a.x - b.x, a.y - b.y);
@@ -46,7 +64,19 @@ export class OrbitCamera {
     const end = (e) => {
       this.pointers.delete(e.pointerId);
       this.lastPinch = null;
+      // Só mantém a inércia se o dedo ainda estava se movendo ao soltar.
+      if (e.timeStamp - this.lastMove > 90 || this.pointers.size > 0) {
+        this.spin.yaw = this.spin.pitch = this.spin.panX = this.spin.panY = 0;
+      }
     };
+    // Duplo clique: voa até o ponto do chão ou do mar sob o cursor.
+    c.addEventListener('dblclick', (e) => {
+      const hit = this.pick(e.clientX, e.clientY);
+      if (!hit) return;
+      this.goal.target = hit;
+      this.goal.distance = clamp(this.goal.distance * 0.55, 40, this.goal.distance);
+      this.clampTarget();
+    });
     c.addEventListener('pointerup', end);
     c.addEventListener('pointercancel', end);
     c.addEventListener('wheel', (e) => {
@@ -54,11 +84,57 @@ export class OrbitCamera {
       this.zoom(Math.exp(e.deltaY * 0.0012));
     }, { passive: false });
     window.addEventListener('keydown', (e) => {
-      if (e.target instanceof HTMLInputElement) return;
+      if (e.target instanceof HTMLInputElement || e.target.tagName === 'SELECT') return;
+      this.shiftHeld = e.shiftKey;
+      if (e.key === 'Shift') return;
       this.keys.add(e.key.toLowerCase());
     });
-    window.addEventListener('keyup', (e) => this.keys.delete(e.key.toLowerCase()));
-    window.addEventListener('blur', () => this.keys.clear());
+    window.addEventListener('keyup', (e) => {
+      this.shiftHeld = e.shiftKey;
+      this.keys.delete(e.key.toLowerCase());
+    });
+    window.addEventListener('blur', () => { this.keys.clear(); this.shiftHeld = false; });
+  }
+
+  // Raio da tela até o chão ou o mar; devolve o ponto ou null.
+  pick(clientX, clientY) {
+    if (!this.invViewProj) return null;
+    const r = this.canvas.getBoundingClientRect();
+    const x = ((clientX - r.left) / r.width) * 2 - 1;
+    const y = 1 - ((clientY - r.top) / r.height) * 2;
+    const m = this.invViewProj;
+    const un = (z) => {
+      const w = m[3] * x + m[7] * y + m[11] * z + m[15];
+      return [0, 1, 2].map((i) => (m[i] * x + m[4 + i] * y + m[8 + i] * z + m[12 + i]) / w);
+    };
+    const a = un(-1);
+    const b = un(1);
+    const dir = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+    const len = Math.hypot(...dir);
+    for (let i = 0; i < 3; i++) dir[i] /= len;
+    const o = this.eye;
+    let t = 0;
+    let step = 2;
+    let prev = 0;
+    for (let n = 0; n < 400 && t < 4000; n++) {
+      const p = [o[0] + dir[0] * t, o[1] + dir[1] * t, o[2] + dir[2] * t];
+      const ground = Math.max(this.groundAt(p[0], p[2]), 0);
+      if (p[1] <= ground) {
+        // Refina entre o passo anterior e este.
+        let lo = prev;
+        let hi = t;
+        for (let j = 0; j < 8; j++) {
+          const mid = (lo + hi) / 2;
+          const q = [o[0] + dir[0] * mid, o[1] + dir[1] * mid, o[2] + dir[2] * mid];
+          if (q[1] <= Math.max(this.groundAt(q[0], q[2]), 0)) hi = mid; else lo = mid;
+        }
+        return [o[0] + dir[0] * hi, 0, o[2] + dir[2] * hi];
+      }
+      prev = t;
+      t += step;
+      step = Math.min(step * 1.04, 30);
+    }
+    return null;
   }
 
   rotate(dx, dy) {
@@ -100,15 +176,27 @@ export class OrbitCamera {
   update(dt) {
     const g = this.goal;
     const k = this.keys;
-    const speed = g.distance * 0.9 * dt;
+    // Shift acelera o teclado três vezes.
+    const fast = this.shiftHeld ? 3 : 1;
+    const speed = g.distance * 0.9 * dt * fast;
     if (k.has('w') || k.has('arrowup')) this.pan(0, speed / (g.distance * 0.0016));
     if (k.has('s') || k.has('arrowdown')) this.pan(0, -speed / (g.distance * 0.0016));
     if (k.has('a') || k.has('arrowleft')) this.pan(speed / (g.distance * 0.0016), 0);
     if (k.has('d') || k.has('arrowright')) this.pan(-speed / (g.distance * 0.0016), 0);
-    if (k.has('q')) g.yaw += dt * 0.8;
-    if (k.has('e')) g.yaw -= dt * 0.8;
-    if (k.has('r')) this.zoom(Math.exp(-dt * 1.2));
-    if (k.has('f')) this.zoom(Math.exp(dt * 1.2));
+    if (k.has('q')) g.yaw += dt * 0.8 * fast;
+    if (k.has('e')) g.yaw -= dt * 0.8 * fast;
+    if (k.has('r')) this.zoom(Math.exp(-dt * 1.2 * fast));
+    if (k.has('f')) this.zoom(Math.exp(dt * 1.2 * fast));
+
+    // Inércia do gesto, que perde força em menos de meio segundo.
+    const sp = this.spin;
+    if (this.pointers.size === 0) {
+      const lim = 2400;
+      if (sp.mode === 'rotate') this.rotate(clamp(sp.yaw, -lim, lim) * dt, clamp(sp.pitch, -lim, lim) * dt);
+      else if (sp.mode === 'pan') this.pan(clamp(sp.panX, -lim, lim) * dt, clamp(sp.panY, -lim, lim) * dt);
+      const decay = Math.exp(-dt * 7);
+      sp.yaw *= decay; sp.pitch *= decay; sp.panX *= decay; sp.panY *= decay;
+    }
 
     // Mantém o alvo na altura do chão ou do mar.
     g.target[1] = Math.max(this.groundAt(g.target[0], g.target[2]), 0) + 2;
