@@ -25,17 +25,17 @@ const PROFILES = {
   pescador: {
     manha: { pesca: 6, feira: 1, praia: 1 },
     tarde: { pesca: 3, banco: 2, loja: 1, visita: 1 },
-    noite: { praca: 3, banco: 2, visita: 1 },
+    noite: { praca: 3, banco: 2, visita: 1, porta: 1 },
   },
   comprador: {
     manha: { feira: 4, loja: 3, igreja: 1, visita: 1 },
-    tarde: { loja: 2, visita: 2, banco: 1, praia: 1 },
-    noite: { praca: 3, igreja: 1, banco: 1, visita: 1 },
+    tarde: { loja: 2, visita: 2, banco: 1, praia: 1, porta: 1 },
+    noite: { praca: 3, igreja: 1, banco: 1, visita: 1, porta: 2 },
   },
   aposentado: {
     manha: { banco: 4, feira: 2, igreja: 2 },
-    tarde: { banco: 3, praca: 2, visita: 2 },
-    noite: { banco: 2, praca: 3, igreja: 1 },
+    tarde: { banco: 3, praca: 2, visita: 2, porta: 2 },
+    noite: { banco: 2, praca: 3, igreja: 1, porta: 3 },
   },
   jovem: {
     manha: { praia: 4, loja: 1, pesca: 1 },
@@ -55,6 +55,8 @@ const ACTS = {
   praca: { dur: [45, 120] },
   igreja: { dur: [25, 60] },
   visita: { dur: [30, 80] },
+  porta: { dur: [60, 160] }, // na porta de casa, vendo a rua
+  abrigo: { dur: [9999, 9999] }, // debaixo de um toldo até a chuva passar
 };
 
 class Heap {
@@ -115,6 +117,8 @@ export class Town {
     this.byKind = {};
     nav.pois.forEach((p, i) => (this.byKind[p.kind] ||= []).push(i));
     this.poiBusy = new Map(); // lugar ocupado por quem
+    this.shelterUse = new Map(); // quantos debaixo de cada toldo
+    this.rain = 0;
     // Casas: até dois moradores por casa, espalhados pela vila.
     const homeOrder = nav.homes.map((_, i) => i).sort(() => rand() - 0.5);
     for (let i = 0; i < n; i++) {
@@ -210,6 +214,11 @@ export class Town {
   // Escolhe um lugar livre do tipo, preferindo os perto de onde está.
   pickPoi(a, kind) {
     const nav = this.nav;
+    if (kind === 'porta') {
+      const h = nav.homes[a.home];
+      const out = h.h + Math.PI;
+      return { kind, x: h.x + Math.sin(out) * 0.5, y: h.y, z: h.z + Math.cos(out) * 0.5, h: out, node: h.node };
+    }
     if (kind === 'visita') {
       const fid = a.friends[Math.floor(this.rand() * a.friends.length)];
       if (fid === undefined) return null;
@@ -237,6 +246,11 @@ export class Town {
 
   release(a) {
     for (const [k, v] of this.poiBusy) if (v === a.id) this.poiBusy.delete(k);
+    if (a.target && a.target.kind === 'abrigo' && a.target.shelter !== undefined) {
+      const u = (this.shelterUse.get(a.target.shelter) || 1) - 1;
+      this.shelterUse.set(a.target.shelter, Math.max(0, u));
+      a.target.shelter = undefined;
+    }
   }
 
   // Caminho mais curto no grafo das ruas (Dijkstra).
@@ -283,6 +297,8 @@ export class Town {
 
   // Manda o morador para um lugar (ou para casa).
   goTo(a, poi, time, running = false) {
+    // Pescador leva a vara na ida e na volta do cais.
+    a.rod = poi.kind === 'pesca' || (a.state === 'act' && a.act === 'pesca') || (a.rod && a.state !== 'home');
     this.release(a);
     const start = a.state === 'home' ? this.nav.homes[a.home].node : this.nearestNode(a.pos[0], a.pos[2]);
     if (a.state === 'home') {
@@ -303,6 +319,40 @@ export class Town {
   goHome(a, time, running) {
     const h = this.nav.homes[a.home];
     this.goTo(a, { kind: 'casa', x: h.x, y: h.y, z: h.z, h: h.h, node: h.node }, time, running);
+  }
+
+  // Um toldo de loja ou a porta da igreja, se for bem mais perto que a casa.
+  pickShelter(a) {
+    const nav = this.nav;
+    const h = nav.homes[a.home];
+    const dHome = Math.hypot(h.x - a.pos[0], h.z - a.pos[2]);
+    if (dHome < 45) return null;
+    let best = null;
+    let bd = dHome * 0.5;
+    for (const kind of ['loja', 'igreja']) {
+      for (const i of this.byKind[kind] || []) {
+        const p = nav.pois[i];
+        const d = Math.hypot(p.x - a.pos[0], p.z - a.pos[2]);
+        const used = this.shelterUse.get(i) || 0;
+        if (d < bd && used < (kind === 'igreja' ? 6 : 3)) {
+          bd = d;
+          best = i;
+        }
+      }
+    }
+    if (best === null) return null;
+    const p = nav.pois[best];
+    const used = this.shelterUse.get(best) || 0;
+    this.shelterUse.set(best, used + 1);
+    // lado a lado debaixo do toldo, olhando a chuva
+    const out = p.h + Math.PI;
+    const side = (used - 1) * 0.85 + (this.rand() - 0.5) * 0.2;
+    const back = p.kind === 'igreja' ? 0.6 : 0.3;
+    return {
+      kind: 'abrigo', shelter: best, node: p.node, y: p.y, h: out,
+      x: p.x + Math.cos(out) * side - Math.sin(out) * back,
+      z: p.z - Math.sin(out) * side - Math.cos(out) * back,
+    };
   }
 
   setClip(a, clip, time, rate = 1) {
@@ -341,6 +391,7 @@ export class Town {
   beginAct(a, time, fraction = 1) {
     const t = a.target;
     const spec = ACTS[t.kind] || ACTS.praca;
+    if (a.laneBase !== undefined) a.lane = a.laneBase;
     a.state = 'act';
     a.act = t.kind;
     a.heading = t.h;
@@ -351,6 +402,8 @@ export class Town {
   }
 
   update(dt, time, hour, rain, eye) {
+    this.rain = rain;
+    this.hour = hour;
     if (!this.started) this.start(time, hour, rain);
     // Quantas horas do jogo passam por segundo (0 com o relógio parado; ignora saltos do controle).
     if (this.lastHour !== undefined && dt > 0) {
@@ -373,7 +426,19 @@ export class Town {
       if (a.check <= 0) {
         a.check = 3 + this.rand() * 2;
         const headingHome = a.state === 'walk' && a.target && a.target.kind === 'casa';
-        if (want === 'casa' && a.state !== 'home' && !headingHome) {
+        const sheltering = (a.state === 'act' && a.act === 'abrigo') || (a.state === 'walk' && a.target && a.target.kind === 'abrigo');
+        if (rain > 0.35 && a.state !== 'home' && !sheltering && (!headingHome || !a.running)) {
+          // Longe de casa: corre para debaixo do toldo mais perto; perto: corre para casa.
+          const shelter = this.pickShelter(a);
+          if (shelter) this.goTo(a, shelter, time, a.profile !== 'aposentado');
+          else if (!headingHome) this.goHome(a, time, a.profile !== 'aposentado');
+          else if (a.profile !== 'aposentado') {
+            a.running = true;
+            this.setClip(a, C.CORRENDO, time, RUN_RATE);
+          }
+        } else if (sheltering) {
+          // espera a chuva passar
+        } else if (want === 'casa' && a.state !== 'home' && !headingHome) {
           this.goHome(a, time, rain > 0.35 && a.profile !== 'aposentado');
         } else if (want === 'casa' && headingHome && rain > 0.35 && !a.running && a.profile !== 'aposentado') {
           a.running = true;
@@ -533,7 +598,7 @@ export class Town {
       } else if (kind === 'banco') {
         this.setClip(a, C.SENTADO, time);
         a.idleTimer = 10;
-      } else if (kind === 'praca' || kind === 'visita') {
+      } else if (kind === 'praca' || kind === 'visita' || kind === 'porta') {
         const c = r < 0.4 ? C.MEXENDO : (r < 0.7 ? C.PARADO : C.PARADO2);
         this.setClip(a, c, time);
         a.idleTimer = c === C.MEXENDO ? this.clipLen[c] : 2.5 + this.rand() * 4;
@@ -559,16 +624,39 @@ export class Town {
       goal = best ? headingOf(best.pos[0] - a.pos[0], best.pos[2] - a.pos[2]) : t.h + Math.sin(time * 0.1 + a.seed * 9) * 1.2;
     } else if (kind === 'praia') {
       goal = t.h + Math.sin(time * 0.07 + a.seed * 13) * 0.5;
+    } else if (kind === 'porta') {
+      // Da porta, acompanha com os olhos quem passa na rua.
+      let best = null;
+      let bd = 7;
+      for (const o of this.agents) {
+        if (o === a || o.state === 'home') continue;
+        const d = Math.hypot(o.pos[0] - a.pos[0], o.pos[2] - a.pos[2]);
+        if (d < bd) {
+          bd = d;
+          best = o;
+        }
+      }
+      const look = best ? headingOf(best.pos[0] - a.pos[0], best.pos[2] - a.pos[2]) : t.h;
+      // não vira de costas para a rua
+      goal = t.h + clamp(wrapAngle(look - t.h), -1.4, 1.4);
     }
     if (eye && near && kind !== 'banco' && kind !== 'pesca') {
       const d = Math.hypot(eye[0] - a.pos[0], eye[2] - a.pos[2]);
       if (d < 4.5) goal = headingOf(eye[0] - a.pos[0], eye[2] - a.pos[2]);
     }
     a.heading = this.turn(a.heading, goal, dt, kind === 'banco' ? 0 : 2.5);
+    if (kind === 'abrigo') {
+      // Passou a chuva: segue o dia (ou vai para casa).
+      if (this.rain < 0.2) a.timer = 0;
+    }
     if (a.timer <= 0) {
       const want = this.wants(a, hour, 0);
-      a.rod = false;
       if (want === 'casa') {
+        this.goHome(a, time, false);
+        return;
+      }
+      // Quem pescou quase sempre passa em casa para largar a vara e o peixe.
+      if (kind === 'pesca' && this.rand() < 0.7) {
         this.goHome(a, time, false);
         return;
       }
@@ -626,6 +714,28 @@ export class Town {
       a.idleTimer = a.talking ? this.clipLen[C.MEXENDO] * (1 + Math.floor(this.rand() * 2)) : 2 + this.rand() * 2.5;
     }
     if (a.timer <= 0) {
+      const goingHome = (p) => p.target && p.target.kind === 'casa';
+      // Às vezes resolvem ir juntos para algum lugar ("bora pra praça?").
+      if (o && a.id < o.id && o.state === 'chat' && !goingHome(a) && !goingHome(o) && this.rand() < 0.35 && this.hour !== undefined) {
+        const period = this.period(this.hour);
+        const kind = period === 'manha' ? (this.rand() < 0.5 ? 'feira' : 'banco') : (period === 'tarde' ? 'praia' : 'praca');
+        const poi = this.pickPoi(a, kind);
+        if (poi) {
+          this.goTo(a, poi, time);
+          const side = kind === 'banco' ? 0.6 : 0.9;
+          const r = poi.h + Math.PI / 2;
+          this.goTo(o, { ...poi, key: undefined, x: poi.x + Math.sin(r) * side, z: poi.z + Math.cos(r) * side }, time);
+          // lado a lado, no passo do mais lento
+          const pace = Math.min(a.pace, o.pace);
+          o.laneBase ??= o.lane;
+          o.lane = (a.laneBase ?? a.lane) + 0.75;
+          for (const p of [a, o]) {
+            p.partner = -1;
+            this.setClip(p, p.walkClip, time, WALK_RATE * pace);
+          }
+          return;
+        }
+      }
       a.state = 'walk';
       a.partner = -1;
       this.setClip(a, a.walkClip, time, WALK_RATE * a.pace);
