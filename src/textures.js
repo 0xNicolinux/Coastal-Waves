@@ -1,20 +1,21 @@
 // Texturas dos materiais: grama, areia, rocha, calçada, terra, reboco, telha,
-// madeira, casca, tecido e muro de pedra. Cada uma tem cor e relevo (normal map).
+// madeira, casca, tecido e muro de pedra. Cada material tem três imagens:
+//   cor, relevo (normal map) e "extra" (r: altura, g: oclusão, b: rugosidade).
 //
-// Elas são desenhadas por código na placa de vídeo (ver shaders/materials.js)
-// na primeira visita e guardadas no navegador (IndexedDB). Nas visitas
+// Primeiro todas são desenhadas por código na placa de vídeo (ver
+// shaders/materials.js) e guardadas no navegador (IndexedDB); nas visitas
 // seguintes o jogo só lê as imagens guardadas. TEXTURE_VERSION muda sempre que
 // o desenho de alguma textura mudar, para o jogo gerar tudo de novo.
 //
-// Fotos reais continuam opcionais: se a pasta assets/textures tiver um
-// manifest.json listando arquivos (ex.: "grama.jpg", "grama_normal.png"),
-// elas tomam o lugar da textura gerada daquele material. O mapa de relevo
-// deve estar no formato OpenGL (o "normal_gl" dos pacotes de texturas).
+// Depois entram as fotos de assets/textures/<material>/ (cor.jpg, normal.jpg,
+// altura.png, ao.jpg, rugosidade.jpg), que tomam o lugar do desenho daquele
+// material. A pasta assets/textures/originais/ guarda os pacotes completos
+// em 2K e o jogo não lê nada de lá. Ver assets/textures/README.md.
 
 import { Program, createFullscreenTriangle } from './gl.js';
 import { BAKE_VS, BAKE_FS } from './shaders/materials.js';
 
-export const TEXTURE_VERSION = 2;
+export const TEXTURE_VERSION = 3;
 
 export const MATERIALS = [
   'grama', // 0 chão de grama
@@ -31,8 +32,8 @@ export const MATERIALS = [
 ];
 
 export const TEXTURE_DIR = 'assets/textures/';
-// Pasta onde dá para soltar texturas baixadas com o nome original.
-export const REPO_TEXTURE_DIR = 'textures/';
+// Pacotes originais completos (2K): ficam guardados, mas o jogo não lê.
+const ORIGINALS_DIR = 'originais/';
 
 // Palavras dos nomes de arquivo (em inglês, como vêm dos sites de texturas)
 // e o material de cada uma. A ordem importa: "roof_tiles" é telhado e
@@ -56,9 +57,10 @@ function stripAccents(text) {
 }
 
 // Descobre material e tipo de imagem pelo caminho, por exemplo
-// "rocha/cliff_rocks_08_baseColor_2k.png" ou "bark_09_normal_gl_2k.png".
-// Uma pasta ou arquivo com o nome do material em português tem prioridade.
-// Mapas que o jogo não usa (rugosidade, oclusão, altura, metal) ficam de fora.
+// "rocha/cor.jpg", "rocha/cliff_rocks_08_baseColor_2k.png" ou
+// "bark_09_normal_gl_2k.png". Uma pasta com o nome do material em português
+// tem prioridade. Tipos: color, normal_gl, normal_dx, height, ao e rough.
+// Mapas que o jogo não usa (metal, mapas juntos como "arm") ficam de fora.
 export function classifyTexture(path) {
   const none = { layer: -1, kind: '' };
   const clean = stripAccents(String(path)).toLowerCase();
@@ -68,9 +70,14 @@ export function classifyTexture(path) {
   const tokens = file.split(/[^a-z0-9]+/).filter(Boolean);
 
   let kind = '';
+  const has = (re) => tokens.some((t) => re.test(t));
+  if (/m_ao_h_s|(^|_)(arm|orm|mrao)(_|$)|metal/.test(file)) return none;
   if (/normal_?dx|nor_?dx|normaldirectx|normal_directx/.test(file)) kind = 'normal_dx';
   else if (/normal|(^|_)nor(_|$)|(^|_)nrm(_|$)/.test(file)) kind = 'normal_gl';
-  else if (tokens.some((t) => /^(basecolou?r|albedo|diff|diffuse|colou?r|col|base)$/.test(t))
+  else if (has(/^(height|disp|displacement|bump|altura)$/)) kind = 'height';
+  else if (/ambient_?occlusion|occlusion|oclusao/.test(file) || has(/^ao$/)) kind = 'ao';
+  else if (has(/^(rough|roughness|rugosidade)$/)) kind = 'rough';
+  else if (has(/^(basecolou?r|albedo|diff|diffuse|colou?r|col|base|cor)$/)
     || /base_?colou?r/.test(file)) kind = 'color';
   else if (MATERIALS.includes(file)) kind = 'color';
   if (!kind) return none;
@@ -108,10 +115,11 @@ async function readManifest(dir) {
   }
 }
 
-// Lista os arquivos da pasta textures/. No GitHub Pages pergunta ao próprio
-// GitHub o que há no repositório, então basta soltar os arquivos lá. Rodando
-// em outro lugar (ou se o GitHub não responder), usa textures/manifest.json.
-async function listRepoTextures() {
+// Lista os arquivos de assets/textures/ (menos originais/). No GitHub Pages
+// pergunta ao próprio GitHub o que há no repositório, então basta soltar os
+// arquivos lá. Rodando em outro lugar (ou se o GitHub não responder), usa
+// assets/textures/manifest.json.
+async function listTextures() {
   const host = typeof location !== 'undefined' ? location.hostname : '';
   if (host.endsWith('.github.io')) {
     const owner = host.slice(0, -'.github.io'.length);
@@ -122,14 +130,14 @@ async function listRepoTextures() {
       if (res.ok) {
         const tree = await res.json();
         return (tree.tree || [])
-          .filter((e) => e.type === 'blob' && e.path.startsWith(REPO_TEXTURE_DIR))
-          .map((e) => e.path.slice(REPO_TEXTURE_DIR.length));
+          .filter((e) => e.type === 'blob' && e.path.startsWith(TEXTURE_DIR))
+          .map((e) => e.path.slice(TEXTURE_DIR.length));
       }
     } catch {
       // segue para o manifest
     }
   }
-  return readManifest(REPO_TEXTURE_DIR);
+  return readManifest(TEXTURE_DIR);
 }
 
 const srgbToLinear = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
@@ -205,6 +213,7 @@ export class MaterialTextures {
     // A cor fica em sRGB: a placa de vídeo converte para luz linear ao ler.
     this.color = make(gl.SRGB8_ALPHA8);
     this.normal = make(gl.RGBA8);
+    this.extra = make(gl.RGBA8);
     this.fb = gl.createFramebuffer();
   }
 
@@ -239,10 +248,11 @@ export class MaterialTextures {
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
     gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.color, level, layer);
     gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, this.normal, level, layer);
-    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, this.extra, level, layer);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1, gl.COLOR_ATTACHMENT2]);
   }
 
-  // Desenha as dez texturas na placa de vídeo.
+  // Desenha as texturas de todos os materiais na placa de vídeo.
   bake() {
     const gl = this.gl;
     const program = new Program(gl, BAKE_VS, BAKE_FS, 'texturas');
@@ -265,13 +275,13 @@ export class MaterialTextures {
   // Gera as reduções (mipmaps) e mede a cor média de cada material.
   finish() {
     const gl = this.gl;
-    for (const tex of [this.color, this.normal]) {
+    for (const tex of [this.color, this.normal, this.extra]) {
       gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
       gl.generateMipmap(gl.TEXTURE_2D_ARRAY);
     }
     const px = new Uint8Array(4);
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
-    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, null, 0, 0);
+    this.detachExtras();
     for (let layer = 0; layer < MATERIALS.length; layer++) {
       // O último nível tem 1×1 pixel: é a média da textura inteira.
       gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.color, this.levels - 1, layer);
@@ -283,13 +293,24 @@ export class MaterialTextures {
     gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   }
 
-  // Lê uma camada (cor ou relevo) para um canvas.
-  readLayer(layer, isNormal) {
+  detachExtras() {
+    const gl = this.gl;
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, null, 0, 0);
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT2, null, 0, 0);
+    gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+  }
+
+  get arrays() {
+    return [this.color, this.normal, this.extra];
+  }
+
+  // Lê uma camada (0 cor, 1 relevo, 2 extra) para um canvas.
+  readLayer(layer, which) {
     const gl = this.gl;
     const { size } = this;
     gl.bindFramebuffer(gl.FRAMEBUFFER, this.fb);
-    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, null, 0, 0);
-    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, isNormal ? this.normal : this.color, 0, layer);
+    this.detachExtras();
+    gl.framebufferTextureLayer(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, this.arrays[which], 0, layer);
     gl.readBuffer(gl.COLOR_ATTACHMENT0);
     const data = new Uint8ClampedArray(size * size * 4);
     gl.readPixels(0, 0, size, size, gl.RGBA, gl.UNSIGNED_BYTE, data);
@@ -304,10 +325,10 @@ export class MaterialTextures {
   async saveToCache() {
     const blobs = [];
     for (let layer = 0; layer < MATERIALS.length; layer++) {
-      for (const isNormal of [false, true]) {
-        const canvas = this.readLayer(layer, isNormal);
-        // Relevo sem perdas (PNG); cor em WebP, bem menor (o navegador usa PNG se não tiver WebP).
-        const blob = await new Promise((resolve) => canvas.toBlob(resolve, isNormal ? 'image/png' : 'image/webp', 0.92));
+      for (let which = 0; which < 3; which++) {
+        const canvas = this.readLayer(layer, which);
+        // Relevo e extra sem perdas (PNG); cor em WebP, bem menor (o navegador usa PNG se não tiver WebP).
+        const blob = await new Promise((resolve) => canvas.toBlob(resolve, which ? 'image/png' : 'image/webp', 0.92));
         if (!blob) throw new Error('não deu para comprimir a textura');
         blobs.push(blob);
         // Respira entre uma imagem e outra para não travar a animação.
@@ -319,14 +340,14 @@ export class MaterialTextures {
 
   async loadFromCache() {
     const blobs = await cacheGet(this.cacheKey);
-    if (!blobs || blobs.length !== MATERIALS.length * 2) return false;
+    if (!blobs || blobs.length !== MATERIALS.length * 3) return false;
     const images = await Promise.all(blobs.map((b) => createImageBitmap(b, {
       premultiplyAlpha: 'none', colorSpaceConversion: 'none',
     })));
     const gl = this.gl;
     images.forEach((img, i) => {
-      const layer = i >> 1;
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, i & 1 ? this.normal : this.color);
+      const layer = Math.floor(i / 3);
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, this.arrays[i % 3]);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
@@ -338,71 +359,100 @@ export class MaterialTextures {
     return true;
   }
 
-  // Fotos opcionais. Primeiro as de assets/textures (manifest.json), depois as
-  // soltas na pasta textures/ do repositório, que ganham das primeiras.
+  // Fotos dos materiais, de assets/textures/<material>/. A versão "1k" (leve,
+  // para a internet) ganha das outras; depois vale a primeira em ordem
+  // alfabética. O relevo OpenGL vale mais que o DirectX.
   async loadPhotos() {
-    const found = new Map(); // "camada:tipo" -> endereço
-    const add = (list) => {
-      for (const item of list) {
-        const key = `${item.layer}:${item.kind}`;
-        if (!found.has(key) || item.override) found.set(key, item);
-      }
-    };
-    add((await readManifest(TEXTURE_DIR)).map((file) => ({ ...classifyTexture(file), url: TEXTURE_DIR + file }))
-      .filter((t) => t.layer >= 0));
-    const loose = [];
-    for (const path of await listRepoTextures()) {
-      const t = classifyTexture(path);
-      if (t.layer < 0) continue;
-      loose.push({ ...t, url: REPO_TEXTURE_DIR + path.split('/').map(encodeURIComponent).join('/'), path });
-    }
-    // Dentro da pasta textures/, a versão "1k" (leve, para a internet) ganha;
-    // depois vale a primeira em ordem alfabética. O relevo OpenGL vale mais
-    // que o DirectX.
-    const light = (t) => (/(^|[^a-z0-9])1k([^a-z0-9]|$)/i.test(t.path) ? 0 : 1);
-    loose.sort((a, b) => light(a) - light(b) || a.path.localeCompare(b.path));
-    const seen = new Set();
-    for (const t of loose) {
+    const light = (path) => (/(^|[^a-z0-9])1k([^a-z0-9]|$)/i.test(path) ? 0 : 1);
+    const files = (await listTextures())
+      .filter((path) => !path.startsWith(ORIGINALS_DIR))
+      .map((path) => ({ ...classifyTexture(path), path }))
+      .filter((t) => t.layer >= 0)
+      .sort((a, b) => light(a.path) - light(b.path) || a.path.localeCompare(b.path));
+    const found = new Map(); // "camada:tipo" -> arquivo
+    for (const t of files) {
       const key = `${t.layer}:${t.kind}`;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      add([{ ...t, override: true }]);
+      if (!found.has(key)) found.set(key, { ...t, url: TEXTURE_DIR + t.path.split('/').map(encodeURIComponent).join('/') });
     }
-    for (const layer of new Set([...found.values()].map((t) => t.layer))) {
-      const gl = found.get(`${layer}:normal_gl`);
-      const dx = found.get(`${layer}:normal_dx`);
-      if (gl && dx) found.delete(`${layer}:normal_dx`);
+    for (const t of [...found.values()]) {
+      if (t.kind === 'normal_dx' && found.has(`${t.layer}:normal_gl`)) found.delete(`${t.layer}:normal_dx`);
     }
 
     const gl = this.gl;
+    const { size } = this;
     const canvas = document.createElement('canvas');
-    canvas.width = this.size;
-    canvas.height = this.size;
+    canvas.width = size;
+    canvas.height = size;
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    let count = 0;
-    for (const t of found.values()) {
+    const draw = async (t) => {
       const img = await loadImage(t.url);
       if (!img) {
         console.warn(`Texturas: não deu para abrir ${t.url}`);
-        continue;
+        return null;
       }
-      ctx.clearRect(0, 0, this.size, this.size);
-      ctx.drawImage(img, 0, 0, this.size, this.size);
-      let source = canvas;
-      if (t.kind === 'normal_dx') {
-        // Relevo no formato DirectX: o verde fica invertido.
-        const data = ctx.getImageData(0, 0, this.size, this.size);
-        for (let i = 1; i < data.data.length; i += 4) data.data[i] = 255 - data.data[i];
-        source = data;
-      }
-      gl.bindTexture(gl.TEXTURE_2D_ARRAY, t.kind === 'color' ? this.color : this.normal);
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(img, 0, 0, size, size);
+      console.info(`Texturas: ${MATERIALS[t.layer]} (${t.kind}) ← ${t.url}`);
+      return ctx.getImageData(0, 0, size, size);
+    };
+    const upload = (tex, layer, source) => {
+      gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
       gl.pixelStorei(gl.UNPACK_COLORSPACE_CONVERSION_WEBGL, gl.NONE);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       // Fotos vêm com o topo na primeira linha; vira para o "para cima" da
       // imagem ser +v, como nos mapas de relevo no formato OpenGL.
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
-      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, t.layer, this.size, this.size, 1, gl.RGBA, gl.UNSIGNED_BYTE, source);
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, 0, layer, size, size, 1, gl.RGBA, gl.UNSIGNED_BYTE, source);
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
-      console.info(`Texturas: ${MATERIALS[t.layer]} (${t.kind === 'color' ? 'cor' : 'relevo'}) ← ${t.url}`);
+    };
+
+    let count = 0;
+    for (const layer of new Set([...found.values()].map((t) => t.layer))) {
+      const get = (kind) => found.get(`${layer}:${kind}`);
+      const color = get('color') ? await draw(get('color')) : null;
+      if (color) {
+        upload(this.color, layer, color);
+        count++;
+      }
+      const normalFile = get('normal_gl') || get('normal_dx');
+      const normal = normalFile ? await draw(normalFile) : null;
+      if (normal) {
+        if (normalFile.kind === 'normal_dx') {
+          // Relevo no formato DirectX: o verde fica invertido.
+          for (let i = 1; i < normal.data.length; i += 4) normal.data[i] = 255 - normal.data[i];
+        }
+        upload(this.normal, layer, normal);
+        count++;
+      }
+      // Extra: altura (r), oclusão (g) e rugosidade (b), cada uma de um arquivo.
+      const height = get('height') ? await draw(get('height')) : null;
+      const ao = get('ao') ? await draw(get('ao')) : null;
+      const rough = get('rough') ? await draw(get('rough')) : null;
+      if (!color && !height && !ao && !rough) continue;
+      const n = size * size;
+      const h = new Float32Array(n);
+      // Sem mapa de altura, usa o claro e escuro da foto (o escuro fica fundo).
+      const hs = height || color;
+      if (hs) {
+        for (let i = 0; i < n; i++) h[i] = hs.data[i * 4] * 0.3 + hs.data[i * 4 + 1] * 0.59 + hs.data[i * 4 + 2] * 0.11;
+      }
+      // Estica a altura para usar de 0 a 1 (cada pacote vem numa faixa).
+      let lo = Infinity;
+      let hi = -Infinity;
+      for (let i = 0; i < n; i++) {
+        lo = Math.min(lo, h[i]);
+        hi = Math.max(hi, h[i]);
+      }
+      const span = hi - lo > 1 ? 255 / (hi - lo) : 0;
+      const out = new ImageData(size, size);
+      const d = out.data;
+      for (let i = 0; i < n; i++) {
+        d[i * 4] = hs ? (h[i] - lo) * span : 128;
+        d[i * 4 + 1] = ao ? ao.data[i * 4] : 255;
+        d[i * 4 + 2] = rough ? rough.data[i * 4] : 200;
+        d[i * 4 + 3] = 255;
+      }
+      upload(this.extra, layer, out);
       count++;
     }
     if (count > 0) {
@@ -412,6 +462,8 @@ export class MaterialTextures {
   }
 
   uniforms() {
-    return { u_matColor: this.color, u_matNormal: this.normal, u_texBits: this.bits, u_texAvg: this.avg };
+    return {
+      u_matColor: this.color, u_matNormal: this.normal, u_matExtra: this.extra, u_texBits: this.bits, u_texAvg: this.avg,
+    };
   }
 }

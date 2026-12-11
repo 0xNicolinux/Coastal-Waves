@@ -318,10 +318,10 @@ export function beamGeometry(length = 900, radius = 70, seg = 24) {
   return { positions: new Float32Array(p), normals: new Float32Array(n), extras };
 }
 
-// Um tufo de grama: três folhas com três segmentos cada e uma ponta.
+// Um tufo de grama: seis folhas com quatro segmentos cada e uma ponta.
 // Posição: x = lado da folha (-1 a 1), y = altura relativa (0 a 1),
 // z = qual folha. O shader da grama dá forma, tamanho e vento.
-export function grassTuftGeometry(blades = 3, segments = 3) {
+export function grassTuftGeometry(blades = 6, segments = 4) {
   const pos = [];
   const idx = [];
   for (let k = 0; k < blades; k++) {

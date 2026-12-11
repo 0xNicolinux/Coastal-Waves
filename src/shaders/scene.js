@@ -432,9 +432,29 @@ ${SHADOW}
 ${MATERIAL_TEXTURES}
 ${CLOUDS}
 uniform sampler2D u_groundMask; // r: calçamento, g: trilha, a: perto de casas
+uniform float u_grassRadius;    // até onde há folhas de grama de verdade
 in vec3 v_world;
 out vec4 o_color;
 ${SKY}
+
+// Escala (metros por repetição) e profundidade do relevo (em uv) de cada chão.
+const float SAND_SCALE = 3.0;
+const float GRASS_SCALE = 2.5;
+const float ROCK_SCALE = 5.0;
+const float DIRT_SCALE = 3.0;
+const float PAVE_SCALE = 2.5;
+
+// Uma camada de chão já com relevo: soma cor, relevo e extra com o peso w.
+void groundLayer(int layer, float scale, float w, vec2 p, vec2 dx, vec2 dy,
+                 inout vec3 albedo, inout vec3 tn, inout vec3 ex) {
+  if (w < 0.002) return;
+  vec2 uv = p / scale;
+  vec2 gx = dx / scale;
+  vec2 gy = dy / scale;
+  albedo += texColorNoTileG(layer, uv, gx, gy) * w;
+  tn += texNormalG(layer, uv, gx, gy) * w;
+  ex += texExtraG(layer, uv, gx, gy) * w;
+}
 
 // Calçamento de pedras (paralelepípedos) com rejunte, desenhado por código.
 vec3 cobble(vec2 p, out float mortar) {
@@ -455,6 +475,8 @@ void main() {
   vec2 xz = v_world.xz;
   float h = v_world.y;
   float camDist = length(u_cameraPos - v_world);
+  vec2 dxz = dFdx(xz);
+  vec2 dyz = dFdy(xz);
 
   // Normal por pixel a partir do mapa de altura (sombreamento suave).
   float c = u_terrainExtent / 1024.0;
@@ -485,45 +507,71 @@ void main() {
   float wGrass = rest * grassMask;
   float wSand = rest * (1.0 - grassMask);
 
-  // Cor de cada material: foto, se houver, ou desenho por código.
-  vec3 sand;
-  if (texOn(1)) {
-    sand = texColorNoTile(1, xz / 4.0);
-  } else {
-    float ripple = sin(dot(xz, vec2(0.83, 0.55)) * 3.1 + n2 * 6.0) * 0.5 + 0.5;
-    sand = vec3(0.86, 0.77, 0.6) * (0.88 + 0.12 * n2 + 0.06 * (ripple - 0.5) * detailFade);
-  }
-  vec3 dirt = vec3(0.42, 0.32, 0.22) * (0.85 + 0.25 * n2);
-  if (texOn(4)) dirt = texColorNoTile(4, xz / 3.0);
-  vec3 grass;
-  if (texOn(0)) {
-    grass = texColorNoTile(0, xz / 3.0) * (0.85 + 0.3 * n1);
-  } else {
-    grass = mix(vec3(0.19, 0.33, 0.1), vec3(0.33, 0.42, 0.15), smoothstep(0.35, 0.65, n1)) * (0.82 + 0.3 * n2) * (0.92 + 0.16 * n3 * detailFade);
-  }
-  // Manchas de terra no meio da grama.
-  grass = mix(grass, dirt, smoothstep(0.62, 0.75, fbm(xz * 0.08 + 3.0)) * 0.6);
-  vec3 rock = texOn(2) ? texColorNoTile(2, xz / 6.0)
-                       : mix(vec3(0.36, 0.34, 0.31), vec3(0.5, 0.47, 0.42), n2) * (0.85 + 0.3 * n3 * detailFade);
+  vec3 Ngeo = N; // normal do terreno, sem o relevo das fotos (para a sombra)
+  vec3 V = normalize(u_cameraPos - v_world);
+  vec3 Tg = normalize(vec3(1.0, 0.0, 0.0) - N * N.x);
+  vec3 Bg = cross(Tg, N);
+  float reliefFade = 1.0 - smoothstep(90.0, 320.0, camDist);
+  vec3 albedo;
+  vec3 ex = vec3(0.5, 1.0, 0.85);
+  float pomShadow = 1.0;
   float mortar = 0.0;
-  vec3 paving;
-  if (texOn(3)) {
-    paving = texColor(3, xz / 2.5);
-  } else {
-    paving = mix(vec3(0.47, 0.45, 0.41), cobble(xz, mortar), detailFade);
-  }
-  vec3 albedo = sand * wSand + grass * wGrass + rock * wRock + dirt * wDirt + paving * wPave;
 
-  // Relevo das fotos (só perto da câmera, onde faz diferença).
-  // (Sem desvios por pixel aqui: a textura precisa das derivadas da tela.)
-  if ((u_texBits >> 16) != 0) {
+  if ((u_texBits & 0x1F) == 0x1F) {
+    // Parallax só na camada que domina este ponto (é a que o olho percebe).
+    float wMax = max(max(max(wSand, wGrass), max(wRock, wDirt)), wPave);
+    int dom = 1;
+    float domScale = SAND_SCALE;
+    float domDepth = 0.006;
+    if (wGrass == wMax) { dom = 0; domScale = GRASS_SCALE; domDepth = 0.008; }
+    else if (wRock == wMax) { dom = 2; domScale = ROCK_SCALE; domDepth = 0.03; }
+    else if (wDirt == wMax) { dom = 4; domScale = DIRT_SCALE; domDepth = 0.012; }
+    else if (wPave == wMax) { dom = 3; domScale = PAVE_SCALE; domDepth = 0.03; }
+    float pomFade = (1.0 - smoothstep(u_pomDist * 0.6, u_pomDist, camDist)) * smoothstep(0.45, 0.8, wMax);
+    vec2 p = xz;
+    if (u_pomSteps > 0 && pomFade > 0.001) {
+      vec2 uv = xz / domScale;
+      vec3 vts = vec3(dot(V, Tg), dot(V, Bg), dot(V, N));
+      vec2 puv = parallaxUV(dom, uv, vts, domDepth * pomFade, u_pomSteps, dxz / domScale, dyz / domScale);
+      p = xz + (puv - uv) * domScale;
+      vec3 lts = vec3(dot(u_sunDir, Tg), dot(u_sunDir, Bg), dot(u_sunDir, N));
+      pomShadow = mix(1.0, parallaxShadow(dom, puv, lts, domDepth * pomFade, dxz / domScale, dyz / domScale), pomFade);
+    }
+
+    // Cor, relevo e extra de cada chão misturados pelo peso.
+    albedo = vec3(0.0);
     vec3 tn = vec3(0.0, 0.0, 1e-3);
-    tn += texNormal(1, xz / 4.0) * wSand;
-    tn += texNormal(0, xz / 3.0) * wGrass;
-    tn += texNormal(2, xz / 6.0) * wRock;
-    tn += texNormal(4, xz / 3.0) * wDirt;
-    tn += texNormal(3, xz / 2.5) * wPave;
-    N = groundNormal(N, normalize(tn), detailFade * 1.2);
+    ex = vec3(0.0);
+    groundLayer(1, SAND_SCALE, wSand, p, dxz, dyz, albedo, tn, ex);
+    groundLayer(0, GRASS_SCALE, wGrass, p, dxz, dyz, albedo, tn, ex);
+    groundLayer(2, ROCK_SCALE, wRock, p, dxz, dyz, albedo, tn, ex);
+    groundLayer(4, DIRT_SCALE, wDirt, p, dxz, dyz, albedo, tn, ex);
+    groundLayer(3, PAVE_SCALE, wPave, p, dxz, dyz, albedo, tn, ex);
+    float wSum = wSand + wGrass + wRock + wDirt + wPave;
+    albedo /= max(wSum, 1e-3);
+    ex /= max(wSum, 1e-3);
+
+    // Variação grande (manchas de cor no terreno) para a repetição sumir de longe.
+    albedo *= 0.86 + 0.28 * n1;
+    // Manchas de terra no meio da grama.
+    float patches = smoothstep(0.62, 0.75, fbm(xz * 0.08 + 3.0)) * 0.6 * wGrass;
+    albedo = mix(albedo, texColorG(4, p / DIRT_SCALE, dxz / DIRT_SCALE, dyz / DIRT_SCALE), patches);
+    // Debaixo das folhas de grama o chão fica na sombra delas.
+    albedo *= mix(1.0, 0.72, wGrass * (1.0 - smoothstep(u_grassRadius * 0.5, u_grassRadius, camDist)));
+    // Fundo das frestas mais escuro.
+    albedo *= mix(1.0, cavity(ex.r), reliefFade);
+
+    N = groundNormal(N, normalize(tn), mix(0.6, 1.4, reliefFade));
+  } else {
+    // Sem texturas ainda (primeiros instantes): cores simples desenhadas aqui.
+    float ripple = sin(dot(xz, vec2(0.83, 0.55)) * 3.1 + n2 * 6.0) * 0.5 + 0.5;
+    vec3 sand = vec3(0.86, 0.77, 0.6) * (0.88 + 0.12 * n2 + 0.06 * (ripple - 0.5) * detailFade);
+    vec3 dirt = vec3(0.42, 0.32, 0.22) * (0.85 + 0.25 * n2);
+    vec3 grass = mix(vec3(0.19, 0.33, 0.1), vec3(0.33, 0.42, 0.15), smoothstep(0.35, 0.65, n1)) * (0.82 + 0.3 * n2) * (0.92 + 0.16 * n3 * detailFade);
+    grass = mix(grass, dirt, smoothstep(0.62, 0.75, fbm(xz * 0.08 + 3.0)) * 0.6);
+    vec3 rock = mix(vec3(0.36, 0.34, 0.31), vec3(0.5, 0.47, 0.42), n2) * (0.85 + 0.3 * n3 * detailFade);
+    vec3 paving = mix(vec3(0.47, 0.45, 0.41), cobble(xz, mortar), detailFade);
+    albedo = sand * wSand + grass * wGrass + rock * wRock + dirt * wDirt + paving * wPave;
   }
 
   // Areia molhada perto da água e espuma que sobe e desce na praia.
@@ -535,16 +583,15 @@ void main() {
   float swashBand = (1.0 - smoothstep(reach - 1.2, reach, inland)) * smoothstep(-2.0, 0.5, inland);
   float swash = swashBand * smoothstep(0.35, 0.7, n2 * 0.6 + fbm(xz * 0.9 + u_time * 0.3) * 0.6);
 
-  // Iluminação.
-  float shadow = sunShadow(v_world, N) * cloudShadow(v_world);
-  float ao = 1.0 - mask.a * 0.35;
-  float ndl = max(dot(N, u_sunDir), 0.0);
-  vec3 V = normalize(u_cameraPos - v_world);
-  vec3 H = normalize(V + u_sunDir);
-  float gloss = mix(8.0, 80.0, wet);
-  float spec = pow(max(dot(N, H), 0.0), gloss) * mix(0.02, 0.5, wet) * ndl;
+  // Iluminação: sol com sombra (do mapa de sombras, das nuvens e do próprio
+  // relevo), céu atenuado pela oclusão e brilho que depende da rugosidade.
+  float shadow = sunShadow(v_world, Ngeo) * cloudShadow(v_world) * pomShadow;
+  float occl = mix(1.0, ex.g, reliefFade);
+  float ao = (1.0 - mask.a * 0.35) * occl;
+  float ndl = max(dot(N, u_sunDir), 0.0) * mix(1.0, ex.g, 0.35 * reliefFade);
+  float rough = clamp(mix(ex.b, 0.22, wet), 0.08, 1.0);
   vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.55 + 0.45 * N.y) * ao);
-  col += u_sunColor * spec * shadow;
+  col += u_sunColor * ggxSpec(N, V, u_sunDir, rough, 0.04) * shadow * occl;
   col += albedo * lighthouseLight(v_world, N);
   // Luz das janelas no chão perto das casas, à noite.
   col += albedo * vec3(1.0, 0.62, 0.3) * mask.a * u_night * 0.12;
@@ -658,12 +705,22 @@ void main() {
   vec2 uv = v_extra.yz;
   float seed = v_extra.w;
   bool twoSided = false;
+  // Fotos com relevo: sombra do próprio relevo, oclusão e rugosidade (-1: sem foto).
+  float pomShadow = 1.0;
+  float occl = 1.0;
+  float rough = -1.0;
+  float pomFade = 1.0 - smoothstep(u_pomDist * 0.5, u_pomDist, camDist);
+  vec3 Ngeo = N;
 
   if (v_mat == 1) {
     // Parede rebocada, com janelas, portas, venezianas e barrado.
     if (texOn(5)) {
-      albedo = texTint(5, uv * 0.5, albedo);
-      N = perturbNormal(N, v_world, uv * 0.5, texNormal(5, uv * 0.5), 1.0);
+      Relief r = relief(5, uv * 0.5, N, v_world, V, 0.006, pomFade);
+      albedo = reliefTint(5, r, albedo) * cavity(r.ex.r);
+      N = reliefNormal(5, r, 1.3);
+      pomShadow = r.shadow;
+      occl = r.ex.g;
+      rough = r.ex.b;
     } else {
       albedo *= 0.9 + 0.16 * fbm3(v_world.xz * 1.3 + v_world.y * 0.9);
     }
@@ -710,11 +767,13 @@ void main() {
   } else if (v_mat == 2) {
     // Telha de barro: foto, se houver, ou fileiras desenhadas por código.
     if (texOn(6)) {
-      vec2 ruv = uv / 1.6;
-      albedo = texTint(6, ruv, albedo);
+      Relief r = relief(6, uv / 1.6, N, v_world, V, 0.03, pomFade);
+      albedo = reliefTint(6, r, albedo) * cavity(r.ex.r);
       albedo = mix(albedo, vec3(0.2, 0.22, 0.14), smoothstep(0.6, 0.85, fbm3(v_world.xz * 0.6)) * 0.25);
-      N = perturbNormal(N, v_world, ruv, texNormal(6, ruv), 1.2);
-      specAmount = 0.05;
+      N = reliefNormal(6, r, 1.4);
+      pomShadow = r.shadow;
+      occl = r.ex.g;
+      rough = r.ex.b;
     } else {
     vec2 q = uv * vec2(1.0 / 0.24, 1.0 / 0.36);
     float row = floor(q.y);
@@ -747,9 +806,12 @@ void main() {
   } else if (v_mat == 6) {
     if (texOn(10)) {
       // Base do farol: muro de blocos de pedra.
-      vec2 suv = planarUV(v_world, N) / 4.0;
-      albedo = texTint(10, suv, albedo);
-      N = perturbNormal(N, v_world, suv, texNormal(10, suv), 1.0);
+      Relief r = relief(10, planarUV(v_world, N) / 3.0, N, v_world, V, 0.012, pomFade);
+      albedo = reliefTint(10, r, albedo) * cavity(r.ex.r);
+      N = reliefNormal(10, r, 1.4);
+      pomShadow = r.shadow;
+      occl = r.ex.g;
+      rough = r.ex.b;
     } else if (texOn(2)) {
       vec2 suv = planarUV(v_world, N) / 2.0;
       albedo = texTint(2, suv, albedo);
@@ -760,9 +822,12 @@ void main() {
   } else if (v_mat == 7) {
     // Madeira: tábuas com frestas.
     if (texOn(7)) {
-      vec2 wuv = uv / 1.5;
-      albedo = texTint(7, wuv, albedo);
-      N = perturbNormal(N, v_world, wuv, texNormal(7, wuv), 1.0);
+      Relief r = relief(7, uv / 1.5, N, v_world, V, 0.008, pomFade);
+      albedo = reliefTint(7, r, albedo) * cavity(r.ex.r);
+      N = reliefNormal(7, r, 1.3);
+      pomShadow = r.shadow;
+      occl = r.ex.g;
+      rough = r.ex.b;
     } else {
     float plank = fract(uv.y / 0.28);
     albedo *= (0.8 + 0.3 * hash12(vec2(floor(uv.y / 0.28), 1.0))) * (1.0 - 0.6 * (1.0 - smoothstep(0.0, 0.06, plank)));
@@ -778,9 +843,12 @@ void main() {
     gloss = 30.0;
   } else if (v_mat == 9) {
     if (texOn(8)) {
-      vec2 buv = vec2(uv.x, uv.y * 0.8);
-      albedo = texTint(8, buv, albedo);
-      N = perturbNormal(N, v_world, buv, texNormal(8, buv), 1.3);
+      Relief r = relief(8, vec2(uv.x, uv.y * 0.8), N, v_world, V, 0.02, pomFade);
+      albedo = reliefTint(8, r, albedo) * cavity(r.ex.r);
+      N = reliefNormal(8, r, 1.5);
+      pomShadow = r.shadow;
+      occl = r.ex.g;
+      rough = r.ex.b;
     } else {
       albedo *= 0.75 + 0.35 * step(0.35, fract(uv.y * 2.4));
     }
@@ -791,6 +859,7 @@ void main() {
     if (texOn(7)) {
       vec2 huv = planarUV(v_rest, N) / 1.2;
       albedo = texTint(7, huv, albedo) * 0.6 + albedo * 0.4;
+      N = perturbNormal(N, v_world, huv, texNormal(7, huv), 0.8);
     }
     // casco sujo de sal perto da água
     albedo = mix(albedo, vec3(0.75, 0.75, 0.7), (1.0 - smoothstep(-0.2, 0.3, v_world.y)) * 0.25);
@@ -810,6 +879,7 @@ void main() {
     specAmount = 0.03;
   }
 
+  if (twoSided && dot(Ngeo, V) < 0.0) Ngeo = -Ngeo;
   if (twoSided && dot(N, V) < 0.0) N = -N;
 
   // Chuva: tudo molhado fica mais escuro e brilha mais.
@@ -818,12 +888,17 @@ void main() {
   specAmount = mix(specAmount, max(specAmount, 0.35), wet);
   gloss = mix(gloss, max(gloss, 60.0), wet);
 
-  float shadow = sunShadow(v_world, N) * cloudShadow(v_world);
+  float shadow = sunShadow(v_world, Ngeo) * cloudShadow(v_world) * pomShadow;
   float ndl = max(dot(N, u_sunDir), 0.0);
-  vec3 H = normalize(V + u_sunDir);
-  float spec = pow(max(dot(N, H), 0.0), gloss) * specAmount * (gloss + 8.0) / 32.0;
-  vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.6 + 0.4 * N.y) * ao);
-  col += u_sunColor * spec * shadow * ndl;
+  vec3 col = albedo * (u_sunColor * ndl * shadow * mix(1.0, occl, 0.35) + u_ambient * (0.6 + 0.4 * N.y) * ao * occl);
+  if (rough >= 0.0) {
+    // Foto com mapa de rugosidade: brilho físico (GGX).
+    col += u_sunColor * ggxSpec(N, V, u_sunDir, clamp(mix(rough, 0.25, wet), 0.08, 1.0), 0.04) * shadow * occl;
+  } else {
+    vec3 H = normalize(V + u_sunDir);
+    float spec = pow(max(dot(N, H), 0.0), gloss) * specAmount * (gloss + 8.0) / 32.0;
+    col += u_sunColor * spec * shadow * ndl;
+  }
   // Luz atravessando folhas contra o sol.
   float back = pow(max(dot(-V, u_sunDir), 0.0), 3.0) * 0.7 + max(dot(-N, u_sunDir), 0.0) * 0.3;
   col += albedo * u_sunColor * back * translucency * shadow;
@@ -989,9 +1064,11 @@ export const GRASS_VS = `${HEADER}
 ${ENV_UNIFORMS}
 ${NOISE}
 ${SHORE}
-in vec3 a_position; // x: lado da folha (-1 a 1), y: altura relativa (0 a 1), z: qual folha do tufo
+// a_position: x lado da folha (-1 a 1), y altura relativa (0 a 1), z qual folha do tufo
+in vec3 a_position;
 uniform mat4 u_viewProj;
 uniform sampler2D u_groundMask;
+uniform highp sampler2DArray u_matColor;
 uniform int u_gridN;
 uniform float u_spacing;
 uniform float u_radius;
@@ -1011,46 +1088,68 @@ void main() {
   float camD = distance(base, u_cameraPos.xz);
   vec4 ter = terrainSample(base);
   float density = texture(u_groundMask, base / u_terrainExtent + 0.5).b;
-  float fade = 1.0 - smoothstep(u_radius * 0.55, u_radius, camD);
-  float keep = density * fade;
+  // Longe da câmera as folhas encolhem até sumir no chão (que tem a mesma cor).
+  float fade = 1.0 - smoothstep(u_radius * 0.5, u_radius, camD);
   v_world = vec3(0.0);
   v_normal = vec3(0.0, 1.0, 0.0);
   v_color = vec3(0.0);
   v_t = 0.0;
-  if (hash12(cell + 5.1) > keep || ter.r < 0.4) {
+  if (hash12(cell + 5.1) > density * 1.15 || fade <= 0.0 || ter.r < 0.4) {
     // tufo sem grama: todos os vértices fora da tela
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  vec2 bseed = cell + a_position.z * 7.31;
-  float ang = hash12(bseed) * 6.2831853;
-  vec2 side = vec2(cos(ang), sin(ang));
-  vec2 face = vec2(-side.y, side.x);
-  vec2 off = (hash22(bseed + 3.3) - 0.5) * u_spacing * 0.7;
-  float height = (0.25 + 0.4 * hash12(bseed + 9.1)) * (0.55 + 0.45 * density) * mix(0.4, 1.0, smoothstep(0.0, 0.35, fade));
+  float k = a_position.z;
+  vec2 bseed = cell + k * 7.31;
+  // Cada folha nasce perto do centro do tufo e se abre para fora.
+  float around = (k + hash12(bseed + 0.7) * 0.8) * 2.3999632;
+  vec2 out2 = vec2(cos(around), sin(around));
+  vec2 root = base + out2 * (0.015 + 0.05 * hash12(bseed + 3.3)) * u_spacing / 0.3;
+  float ang = around + (hash12(bseed + 4.4) - 0.5) * 1.2;
+  vec2 side = vec2(cos(ang), sin(ang));      // largura da folha
+  vec2 face = vec2(-side.y, side.x);         // para onde a folha olha
+  if (dot(face, out2) < 0.0) face = -face;   // e se curva para fora do tufo
+  float tall = 0.14 + 0.26 * hash12(bseed + 9.1) * hash12(cell + 1.3);
+  float height = tall * (0.6 + 0.4 * density) * smoothstep(0.0, 0.5, fade);
   float y = a_position.y;
-  float width = 0.045 * (1.0 - y * 0.85);
-  // Curva natural da folha e rajadas de vento passando pelo campo.
-  float lean = (0.15 + 0.35 * hash12(bseed + 1.7)) * y * y * height;
-  float gustWave = sin(dot(base, u_windDir) * 0.12 - u_time * (1.2 + u_windSpeed * 0.1)) * 0.5 + 0.5;
-  float flutter = sin(u_time * 4.0 + hash12(bseed) * 20.0) * 0.15;
-  float bend = (0.08 + u_windSpeed * 0.018 + u_storm * 0.25) * (0.4 + gustWave + flutter);
-  vec2 dispXZ = face * lean + u_windDir * bend * y * y * height;
-  float drop = length(dispXZ) * 0.4 * y;
-  vec2 xz = base + off + side * a_position.x * width + dispXZ;
-  vec3 p = vec3(xz.x, ter.r + y * height - drop, xz.y);
+  // Afina até a ponta; longe fica um pouco mais larga para não piscar.
+  float width = (0.007 + 0.006 * hash12(bseed + 2.1)) * (1.0 - y * y * 0.95) * (1.0 + camD * 0.035);
+  // Folha curva (arco que cresce com a altura) e vento: rajadas que passam
+  // pelo campo e um tremor de cada folha.
+  float curl = (0.25 + 0.5 * hash12(bseed + 1.7)) * height;
+  float gustWave = sin(dot(base, u_windDir) * 0.15 - u_time * (1.3 + u_windSpeed * 0.1)) * 0.5 + 0.5;
+  float flutter = sin(u_time * (3.0 + hash12(bseed) * 3.0) + hash12(bseed) * 20.0) * 0.2;
+  float wind = (0.12 + u_windSpeed * 0.02 + u_storm * 0.3) * (0.3 + gustWave + flutter);
+  vec2 bendDir = normalize(face * curl + u_windDir * wind * height + 1e-5);
+  float bendAmt = length(face * curl + u_windDir * wind * height);
+  // Ponto ao longo de um arco: anda para o lado e desce conforme dobra.
+  float theta = bendAmt / max(height, 0.01) * y * 1.2;
+  vec2 dispXZ = bendDir * height * (1.0 - cos(theta)) / max(theta, 1e-3) * y;
+  float lift = height * y * (theta > 1e-3 ? sin(theta) / theta : 1.0);
+  vec2 xz = root + side * a_position.x * width + dispXZ;
+  vec3 p = vec3(xz.x, ter.r + lift, xz.y);
   v_world = p;
-  v_normal = normalize(vec3(face.x, 0.0, face.y) + vec3(side.x, 0.0, side.y) * a_position.x * 0.6 + vec3(0.0, 0.5 + y, 0.0));
-  // Base escura, ponta mais clara; puxa para a cor da textura do chão de grama.
-  vec3 tip = mix(vec3(0.2, 0.34, 0.07), vec3(0.4, 0.4, 0.15), hash12(cell + 2.2) * 0.6);
-  if ((u_texBits & 1) != 0) tip = mix(tip, u_texAvg[0] * 1.7, 0.5);
-  vec3 root = vec3(0.035, 0.07, 0.02);
-  v_color = mix(root, tip, smoothstep(0.0, 1.0, y)) * (0.85 + 0.3 * hash12(cell + 8.8));
+  // Normal arredondada (a folha é côncava) e inclinada com a curva.
+  vec3 up = normalize(vec3(bendDir.x * sin(theta), cos(theta), bendDir.y * sin(theta)));
+  vec3 fn = vec3(face.x, 0.0, face.y);
+  fn = normalize(fn - up * dot(fn, up));
+  v_normal = normalize(fn + vec3(side.x, 0.0, side.y) * a_position.x * 0.45 + up * 0.25);
+  // Cor tirada da própria textura do chão neste ponto, para a folha
+  // combinar com a grama em volta e sumir nela de longe.
+  vec3 groundCol = vec3(0.16, 0.27, 0.07);
+  if ((u_texBits & 1) != 0) {
+    groundCol = textureLod(u_matColor, vec3(base / 2.5, 0.0), 3.0).rgb * (0.86 + 0.28 * fbm(base * 0.03));
+  }
+  float tone = hash12(bseed + 8.8);
+  vec3 tip = groundCol * mix(vec3(1.05, 1.1, 0.9), vec3(1.35, 1.3, 0.85), tone);
+  // Algumas folhas secas, amareladas.
+  tip = mix(tip, vec3(0.42, 0.38, 0.17), step(0.92, hash12(bseed + 6.6)) * 0.7);
+  vec3 rootCol = groundCol * vec3(0.35, 0.42, 0.3);
+  v_color = mix(rootCol, tip, smoothstep(0.0, 0.85, y)) * (0.9 + 0.2 * hash12(cell + 8.8));
   v_t = y;
   gl_Position = u_viewProj * vec4(p, 1.0);
 }
 `;
-
 export const GRASS_FS = `${HEADER}
 ${ENV_UNIFORMS}
 ${NOISE}
@@ -1067,16 +1166,19 @@ void main() {
   vec3 V = normalize(u_cameraPos - v_world);
   vec3 N = normalize(v_normal);
   if (dot(N, V) < 0.0) N = -N;
-  float shadow = sunShadow(v_world, N) * cloudShadow(v_world);
-  float ndl = max(dot(N, u_sunDir), 0.0) * 0.7 + 0.3 * max(u_sunDir.y, 0.0);
-  float ao = mix(0.35, 1.0, v_t);
-  // Contra o sol a luz atravessa a folha.
-  float back = pow(max(dot(-V, u_sunDir), 0.0), 3.0) * v_t;
+  // Mistura com "para cima" para o campo não ficar escuro de lado.
+  vec3 Nl = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.35));
+  float shadow = sunShadow(v_world, vec3(0.0, 1.0, 0.0)) * cloudShadow(v_world);
+  float ndl = max(dot(Nl, u_sunDir), 0.0);
+  // Folhas de baixo ficam na sombra das de cima.
+  float ao = mix(0.25, 1.0, smoothstep(0.0, 0.8, v_t));
+  // Contra o sol a luz atravessa a folha (fica verde-amarelada e clara).
+  float back = pow(max(dot(-V, u_sunDir), 0.0), 4.0) * 0.9 + max(dot(-N, u_sunDir), 0.0) * 0.35;
   vec3 albedo = v_color * (1.0 - u_rain * 0.25);
-  vec3 col = albedo * (u_sunColor * (ndl + back * 0.8) * shadow + u_ambient * ao * 0.9);
+  vec3 col = albedo * (u_sunColor * (ndl * ao + back * v_t * vec3(1.0, 1.05, 0.7)) * shadow + u_ambient * ao * (0.6 + 0.4 * Nl.y));
   vec3 H = normalize(V + u_sunDir);
-  col += u_sunColor * pow(max(dot(N, H), 0.0), 40.0) * (0.04 + u_rain * 0.3) * shadow * v_t;
-  col += albedo * lighthouseLight(v_world, N);
+  col += u_sunColor * pow(max(dot(N, H), 0.0), 60.0) * (0.06 + u_rain * 0.35) * shadow * v_t;
+  col += albedo * lighthouseLight(v_world, Nl);
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));
 }

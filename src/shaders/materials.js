@@ -22,6 +22,7 @@ precision highp int;
 in vec2 v_uv;
 layout(location = 0) out vec4 o_albedo;
 layout(location = 1) out vec4 o_normal;
+layout(location = 2) out vec4 o_extra; // r: altura, g: oclusão, b: rugosidade
 uniform int u_layer;
 uniform float u_texel;
 
@@ -294,5 +295,9 @@ void main() {
   vec3 n = normalize(vec3(-(hx - h) * k, -(hy - h) * k, 1.0));
   o_albedo = vec4(clamp(col, 0.0, 1.0), 1.0);
   o_normal = vec4(n * 0.5 + 0.5, 1.0);
+  float rough[11] = float[11](0.85, 0.9, 0.7, 0.75, 0.9, 0.85, 0.65, 0.75, 0.9, 0.95, 0.8);
+  float hc = clamp(h, 0.0, 1.0);
+  // Frestas e fundos ficam mais escuros (oclusão) e um pouco mais ásperos.
+  o_extra = vec4(hc, mix(0.45, 1.0, smoothstep(0.0, 0.55, hc)), clamp(rough[u_layer] + (0.5 - hc) * 0.1, 0.0, 1.0), 1.0);
 }
 `;

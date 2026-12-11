@@ -19,18 +19,22 @@ import * as S from './shaders/scene.js';
 // clouds: largura da imagem das nuvens, passos do raio e passos até o sol.
 // rays: passos dos raios de sol (0 desliga). grass: tufos por lado da grade e
 // distância entre tufos (metros). tex: tamanho das texturas dos materiais.
+// pom: passos do relevo com parallax (0 desliga) e até quantos metros usa.
 const QUALITY = {
   baixa: {
     fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000,
-    clouds: { width: 240, steps: 18, light: 2 }, rays: 0, grass: { n: 90, spacing: 0.55 }, tex: 512,
+    clouds: { width: 240, steps: 18, light: 2 }, rays: 0, grass: { n: 80, spacing: 0.4 }, tex: 512,
+    pom: { steps: 0, dist: 0 },
   },
   media: {
     fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000,
-    clouds: { width: 440, steps: 32, light: 4 }, rays: 16, grass: { n: 200, spacing: 0.42 }, tex: 1024,
+    clouds: { width: 440, steps: 32, light: 4 }, rays: 16, grass: { n: 160, spacing: 0.3 }, tex: 1024,
+    pom: { steps: 12, dist: 30 },
   },
   alta: {
     fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000,
-    clouds: { width: 640, steps: 48, light: 5 }, rays: 24, grass: { n: 300, spacing: 0.36 }, tex: 1024,
+    clouds: { width: 640, steps: 48, light: 5 }, rays: 24, grass: { n: 220, spacing: 0.26 }, tex: 1024,
+    pom: { steps: 24, dist: 45 },
   },
 };
 const MAX_RAIN = 20000;
@@ -372,6 +376,9 @@ function main() {
       u_shadowSize: shadowMap.size,
       u_cloudNoise: cloudNoise,
       ...materials.uniforms(),
+      u_pomSteps: quality.pom.steps,
+      u_pomDist: quality.pom.dist,
+      u_grassRadius: (quality.grass.n * quality.grass.spacing) / 2,
     };
 
     // ---------------------------------------------------------- nuvens volumétricas

@@ -50,19 +50,21 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
 - **Luz atravessando as ondas** (subsurface) e brilho do sol e da lua na água.
 - **Raios de sol (god rays)**: feixes de luz na névoa, cortados pela sombra das
   casas, das árvores e das nuvens (ray marching em meia resolução).
-- **Texturas feitas por código**: grama, areia, rocha, calçada, terra, reboco,
-  telhado, madeira, casca de árvore e tecido, cada uma com cor e mapa de relevo.
-  São desenhadas por shaders na primeira visita e guardadas no navegador
-  (IndexedDB), então das próximas vezes o jogo abre mais rápido. Dá para trocar
-  qualquer uma por uma textura baixada: basta soltar os arquivos, com o nome
-  original, na pasta `textures/` (veja `textures/LEIA-ME.md`).
+- **Texturas com relevo de verdade**: cada material tem cor, normal map,
+  altura, oclusão (AO) e rugosidade. A altura é usada em parallax occlusion
+  mapping (as frestas afundam e o relevo faz sombra nele mesmo) e a rugosidade
+  num brilho físico (GGX). As fotos ficam em `assets/textures/<material>/`
+  (veja `assets/textures/README.md`); o que não tiver foto é desenhado por
+  shaders e guardado no navegador (IndexedDB).
+- **Grama de perto**: folhas de verdade, finas, curvas e com ponta, que
+  balançam com o vento, pegam a cor da textura do chão e somem nela de longe.
 - **Oclusão de contato** no chão perto das casas e **FXAA** contra serrilhado.
 
 ### Por que não há modelos 3D baixados
 
 Os modelos e texturas são gerados pelo próprio código, então o projeto não depende
 de arquivos de terceiros e continua leve. As texturas podem ser trocadas por fotos
-de licença livre (CC0) pela pasta `textures/`. Para trocar as casas por
+de licença livre (CC0) pela pasta `assets/textures/`. Para trocar as casas por
 modelos prontos, dá para carregar arquivos glTF no lugar da geometria de `src/village.js`.
 
 ## Como abrir

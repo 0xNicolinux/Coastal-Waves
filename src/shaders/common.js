@@ -278,7 +278,10 @@ float seaHeight(vec2 xz) {
 export const MATERIAL_TEXTURES = /* glsl */ `
 uniform highp sampler2DArray u_matColor;
 uniform highp sampler2DArray u_matNormal;
+uniform highp sampler2DArray u_matExtra; // r: altura, g: oclusão, b: rugosidade
 uniform int u_texBits;
+uniform int u_pomSteps;    // passos do relevo com parallax (0 desliga)
+uniform float u_pomDist;   // até que distância da câmera usa o parallax
 uniform vec3 u_texAvg[11];
 
 bool texOn(int layer) { return (u_texBits & (1 << layer)) != 0; }
@@ -330,6 +333,137 @@ vec3 groundNormal(vec3 N, vec3 tn, float strength) {
   vec3 B = cross(T, N);
   tn.xy *= strength;
   return normalize(T * tn.x + B * tn.y + N * tn.z);
+}
+
+// ---- Versões com derivadas explícitas (depois do parallax o uv "pula" e a
+// placa de vídeo erraria a redução da textura nas bordas).
+vec3 texColorG(int layer, vec2 uv, vec2 dx, vec2 dy) {
+  return textureGrad(u_matColor, vec3(uv, float(layer)), dx, dy).rgb;
+}
+vec3 texColorNoTileG(int layer, vec2 uv, vec2 dx, vec2 dy) {
+  vec3 a = texColorG(layer, uv, dx, dy);
+  mat2 r = mat2(0.8, -0.6, 0.6, 0.8) * 0.21;
+  float lb = dot(texColorG(layer, r * uv + 0.37, r * dx, r * dy), vec3(0.333));
+  float avg = max(dot(u_texAvg[layer], vec3(0.333)), 0.02);
+  return a * clamp(mix(1.0, lb / avg, 0.6), 0.55, 1.6);
+}
+vec3 texNormalG(int layer, vec2 uv, vec2 dx, vec2 dy) {
+  if (!normOn(layer)) return vec3(0.0, 0.0, 1.0);
+  return textureGrad(u_matNormal, vec3(uv, float(layer)), dx, dy).xyz * 2.0 - 1.0;
+}
+vec3 texExtraG(int layer, vec2 uv, vec2 dx, vec2 dy) {
+  return textureGrad(u_matExtra, vec3(uv, float(layer)), dx, dy).rgb;
+}
+
+// Parallax occlusion mapping: anda pelo mapa de altura na direção da câmera
+// até "bater" no relevo e devolve o uv do ponto que o olho realmente vê.
+// viewTS é a direção da câmera no espaço da textura (x: u, y: v, z: para fora);
+// depth é a profundidade máxima do relevo em unidades de uv.
+vec2 parallaxUV(int layer, vec2 uv, vec3 viewTS, float depth, int steps, vec2 dx, vec2 dy) {
+  if (steps <= 0 || depth <= 0.0) return uv;
+  // Olhando de lado precisa de mais passos.
+  float n = mix(float(steps), float(steps) * 0.4, clamp(viewTS.z, 0.0, 1.0));
+  float stepDepth = 1.0 / n;
+  vec2 delta = viewTS.xy / max(viewTS.z, 0.2) * depth / n;
+  vec2 cur = uv;
+  float layerDepth = 0.0;
+  float mapDepth = 1.0 - texExtraG(layer, cur, dx, dy).r;
+  for (int i = 0; i < 64; i++) {
+    if (float(i) >= n || layerDepth >= mapDepth) break;
+    cur -= delta;
+    layerDepth += stepDepth;
+    mapDepth = 1.0 - texExtraG(layer, cur, dx, dy).r;
+  }
+  // Refina entre o último passo acima e o primeiro abaixo da superfície.
+  vec2 prev = cur + delta;
+  float after = mapDepth - layerDepth;
+  float before = (1.0 - texExtraG(layer, prev, dx, dy).r) - (layerDepth - stepDepth);
+  float w = after / min(after - before, -1e-4);
+  return mix(cur, prev, clamp(w, 0.0, 1.0));
+}
+
+// Sombra que o próprio relevo faz (uma pedra sobre a outra), na direção do sol.
+float parallaxShadow(int layer, vec2 uv, vec3 lightTS, float depth, vec2 dx, vec2 dy) {
+  if (lightTS.z <= 0.0) return 0.0;
+  float h0 = texExtraG(layer, uv, dx, dy).r;
+  float lit = 1.0;
+  for (int i = 1; i <= 6; i++) {
+    float hr = h0 + (1.0 - h0) * float(i) / 6.0;
+    vec2 p = uv + lightTS.xy / max(lightTS.z, 0.15) * depth * (hr - h0);
+    float hs = texExtraG(layer, p, dx, dy).r;
+    lit = min(lit, 1.0 - clamp((hs - hr) * 6.0 * (1.0 - float(i) / 7.0), 0.0, 1.0));
+  }
+  return lit;
+}
+
+// Base da superfície tirada das derivadas da tela (serve para qualquer uv).
+mat3 cotangentFrame(vec3 N, vec3 p, vec2 uv) {
+  vec3 dp1 = dFdx(p);
+  vec3 dp2 = dFdy(p);
+  vec2 duv1 = dFdx(uv);
+  vec2 duv2 = dFdy(uv);
+  vec3 dp2perp = cross(dp2, N);
+  vec3 dp1perp = cross(N, dp1);
+  vec3 T = dp2perp * duv1.x + dp1perp * duv2.x;
+  vec3 B = dp2perp * duv1.y + dp1perp * duv2.y;
+  float invmax = inversesqrt(max(max(dot(T, T), dot(B, B)), 1e-20));
+  return mat3(T * invmax, B * invmax, N);
+}
+
+// Superfície de uma foto com relevo numa peça (parede, telhado, madeira...).
+struct Relief {
+  vec2 uv;      // uv já deslocado pelo parallax
+  vec2 dx;
+  vec2 dy;
+  mat3 tbn;
+  vec3 ex;      // altura, oclusão, rugosidade
+  float shadow; // sombra do próprio relevo
+};
+
+Relief relief(int layer, vec2 uv, vec3 N, vec3 p, vec3 V, float depth, float fade) {
+  Relief r;
+  r.dx = dFdx(uv);
+  r.dy = dFdy(uv);
+  r.tbn = cotangentFrame(N, p, uv);
+  r.uv = uv;
+  r.shadow = 1.0;
+  if (u_pomSteps > 0 && fade > 0.001) {
+    vec3 T = normalize(r.tbn[0]);
+    vec3 B = normalize(r.tbn[1]);
+    vec3 vts = vec3(dot(V, T), dot(V, B), dot(V, N));
+    r.uv = parallaxUV(layer, uv, vts, depth * fade, u_pomSteps, r.dx, r.dy);
+    vec3 lts = vec3(dot(u_sunDir, T), dot(u_sunDir, B), dot(u_sunDir, N));
+    r.shadow = mix(1.0, parallaxShadow(layer, r.uv, lts, depth * fade, r.dx, r.dy), fade);
+  }
+  r.ex = texExtraG(layer, r.uv, r.dx, r.dy);
+  return r;
+}
+vec3 reliefTint(int layer, Relief r, vec3 color) {
+  return color * texColorG(layer, r.uv, r.dx, r.dy) / max(u_texAvg[layer], vec3(0.02));
+}
+vec3 reliefNormal(int layer, Relief r, float strength) {
+  vec3 tn = texNormalG(layer, r.uv, r.dx, r.dy);
+  tn.xy *= strength;
+  return normalize(r.tbn * tn);
+}
+// Brilho do sol no modelo GGX: rough 0 é espelho, 1 é fosco. Já inclui N·L.
+float ggxSpec(vec3 N, vec3 V, vec3 L, float rough, float f0) {
+  vec3 H = normalize(V + L);
+  float ndl = max(dot(N, L), 0.0);
+  float ndv = max(dot(N, V), 1e-3);
+  float ndh = max(dot(N, H), 0.0);
+  float a = rough * rough;
+  float a2 = a * a;
+  float d = ndh * ndh * (a2 - 1.0) + 1.0;
+  float D = a2 / (3.14159265 * d * d);
+  float k = a * 0.5;
+  float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+  float F = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+  return min(D * vis * F * 0.25 * ndl, 8.0);
+}
+// Fundo das frestas mais escuro (complementa a oclusão do mapa).
+float cavity(float h) {
+  return mix(0.72, 1.0, smoothstep(0.0, 0.55, h));
 }
 `;
 
