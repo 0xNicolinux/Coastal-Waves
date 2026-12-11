@@ -899,6 +899,10 @@ void main() {
     // Onde as folhas acabam, o gramado visto de longe tem o tom médio delas
     // (pontas claras e frestas escuras), não o do chão liso.
     albedo *= mix(vec3(1.0), vec3(0.78, 0.8, 0.78), wGrass * (1.0 - patches) * smoothstep(u_grassRadius * 0.6, u_grassRadius, camDist));
+    // Rajadas visíveis no gramado de longe: manchas mais claras que andam com
+    // o vento pelos morros (as folhas deitam e mostram o lado claro).
+    albedo *= 1.0 + 0.32 * wGrass * (1.0 - patches) * (windGust(xz, u_time, u_windDir, u_windSpeed) - 0.4)
+      * smoothstep(u_grassRadius * 0.5, u_grassRadius, camDist) * (0.4 + min(u_windSpeed * 0.06 + u_storm * 0.4, 0.6));
     // Fundo das frestas mais escuro.
     albedo *= mix(1.0, cavity(ex.r), reliefFade);
 
@@ -1049,6 +1053,10 @@ void main() {
   vec3 n = a_normal;
   float gust = 0.35 + u_windSpeed * 0.05 + u_storm * 0.8;
   vec2 wind = u_windDir;
+  if (mat == 8 || mat == 11 || mat == 13 || mat == 14) {
+    // A rajada que passa pela grama passa também pelas copas e varais.
+    gust *= 0.55 + 0.9 * windGust(a_position.xz, u_time, wind, u_windSpeed);
+  }
 
   if (mat == 8) {
     // Folha de coqueiro: balança mais na ponta.
@@ -1672,6 +1680,7 @@ out vec3 v_world;
 out vec3 v_normal;
 out vec3 v_color;
 out float v_t;
+out float v_gust;
 
 void main() {
   int n = u_gridN;
@@ -1692,6 +1701,7 @@ void main() {
   v_normal = vec3(0.0, 1.0, 0.0);
   v_color = vec3(0.0);
   v_t = 0.0;
+  v_gust = 0.0;
   float k = a_position.z;
   vec2 bseed = cell + k * 7.31;
   if (hash12(bseed + 5.1) > density * 1.1 || hash12(bseed + 12.3) > thin || grow <= 0.0 || ter.r < 0.4) {
@@ -1716,7 +1726,7 @@ void main() {
   // Folha curva (arco que cresce com a altura) e vento: rajadas que passam
   // pelo campo e um tremor de cada folha.
   float curl = (0.15 + 0.6 * hash12(bseed + 1.7)) * height;
-  float gustWave = sin(dot(root, u_windDir) * 0.15 - u_time * (1.3 + u_windSpeed * 0.1)) * 0.5 + 0.5;
+  float gustWave = windGust(root, u_time, u_windDir, u_windSpeed) * 1.3;
   float flutter = sin(u_time * (3.0 + hash12(bseed) * 3.0) + hash12(bseed) * 20.0) * 0.2;
   float wind = (0.12 + u_windSpeed * 0.02 + u_storm * 0.3) * (0.3 + gustWave + flutter);
   vec2 bend = face * curl + u_windDir * wind * height;
@@ -1743,6 +1753,7 @@ void main() {
   vec3 rootCol = field * vec3(0.45, 0.5, 0.45);
   v_color = mix(rootCol, tip, smoothstep(0.0, 0.7, y)) * (0.9 + 0.2 * hash12(bseed + 3.8));
   v_t = y;
+  v_gust = gustWave / 1.3;
   gl_Position = u_viewProj * vec4(p, 1.0);
 }
 `;
@@ -1755,6 +1766,7 @@ in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_color;
 in float v_t;
+in float v_gust;
 out vec4 o_color;
 ${SKY}
 
@@ -1771,12 +1783,14 @@ void main() {
   float ao = mix(0.3, 1.0, pow(v_t, 0.6));
   // Contra o sol a luz atravessa a folha (verde-amarelada e clara).
   float trans = (max(dot(-N, u_sunDir), 0.0) * 0.45 + pow(max(dot(-V, u_sunDir), 0.0), 3.0) * 0.5) * v_t;
-  vec3 albedo = v_color * (1.0 - u_rain * 0.25);
+  // Na rajada as folhas deitam e mostram o lado mais claro e brilhante.
+  vec3 albedo = v_color * (1.0 - u_rain * 0.25) * (1.0 + v_gust * v_t * 0.22);
   vec3 col = albedo * (u_sunColor * (wrap * ao + trans * vec3(0.9, 1.0, 0.7)) * shadow
                        + u_ambient * ao * (0.6 + 0.4 * Nl.y));
   vec3 H = normalize(V + u_sunDir);
   col += u_sunColor * pow(max(dot(N, H), 0.0), 40.0) * (0.05 + u_rain * 0.3) * shadow * v_t;
   col += albedo * lighthouseLight(v_world, Nl);
+  col += streetLights(v_world, Nl, V, 0.7, albedo) * ao;
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));
 }

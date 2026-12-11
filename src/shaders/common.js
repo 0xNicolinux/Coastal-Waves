@@ -28,6 +28,16 @@ float vnoise(vec2 p) {
   float d = hash12(i + vec2(1.0, 1.0));
   return mix(mix(a, b, u.x), mix(c, d, u.x), u.y);
 }
+// Rajadas de vento: manchas de ruído que andam pelo mapa na direção do
+// vento, mais umas faixas regulares. 0 é calmaria, 1 o meio da rajada. A
+// grama, o chão gramado de longe, os coqueiros, as copas e as roupas no
+// varal leem o mesmo campo, então a rajada atravessa tudo junto.
+float windGust(vec2 xz, float t, vec2 dir, float speed) {
+  vec2 q = xz * 0.012 - dir * t * (0.05 + speed * 0.008);
+  float g = vnoise(q) * 0.7 + vnoise(q * 2.1 + 7.0) * 0.3;
+  float band = sin(dot(xz, dir) * 0.09 - t * (1.1 + speed * 0.1)) * 0.5 + 0.5;
+  return clamp(smoothstep(0.35, 0.75, g) * 0.8 + band * 0.2, 0.0, 1.0);
+}
 float fbm(vec2 p) {
   float s = 0.0;
   float a = 0.5;
