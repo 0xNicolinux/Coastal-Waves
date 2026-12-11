@@ -356,9 +356,11 @@ export class MaterialTextures {
       if (t.layer < 0) continue;
       loose.push({ ...t, url: REPO_TEXTURE_DIR + path.split('/').map(encodeURIComponent).join('/'), path });
     }
-    // Dentro da pasta textures/, o primeiro em ordem alfabética vale; o relevo
-    // OpenGL vale mais que o DirectX.
-    loose.sort((a, b) => a.path.localeCompare(b.path));
+    // Dentro da pasta textures/, a versão "1k" (leve, para a internet) ganha;
+    // depois vale a primeira em ordem alfabética. O relevo OpenGL vale mais
+    // que o DirectX.
+    const light = (t) => (/(^|[^a-z0-9])1k([^a-z0-9]|$)/i.test(t.path) ? 0 : 1);
+    loose.sort((a, b) => light(a) - light(b) || a.path.localeCompare(b.path));
     const seen = new Set();
     for (const t of loose) {
       const key = `${t.layer}:${t.kind}`;
