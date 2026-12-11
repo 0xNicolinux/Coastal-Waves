@@ -171,6 +171,51 @@ uniform float u_vignette;
 uniform float u_time;
 uniform float u_lightning;
 uniform float u_scotopic;      // 0 de dia, 1 de noite: visão noturna
+uniform vec3 u_sunScreen;      // sol na tela (uv) e se está à frente da câmera
+uniform vec3 u_sunTint;        // cor e força da luz do sol
+uniform float u_aspect;        // largura / altura
+
+// Reflexos internos da lente quando o sol aparece: fantasmas coloridos na
+// linha que vai do sol ao centro da tela, um anel em volta do centro e um
+// brilho em estrela no próprio sol. O quanto do sol se vê é medido pelo
+// brilho dos pixels dele, então casas, morros e nuvens tampam o reflexo.
+vec3 lensFlare(vec2 uv) {
+  if (u_sunScreen.z <= 0.0) return vec3(0.0);
+  vec2 sp = u_sunScreen.xy;
+  float vis = 0.0;
+  for (int i = 0; i < 5; i++) {
+    vec2 o = i == 0 ? vec2(0.0) : vec2(i == 1 ? 1.0 : i == 2 ? -1.0 : 0.0, i == 3 ? 1.0 : i == 4 ? -1.0 : 0.0) * 0.004;
+    vec3 c = texture(u_scene, sp + o).rgb;
+    vis += smoothstep(3.0, 12.0, dot(c, vec3(0.2126, 0.7152, 0.0722)) / max(dot(u_sunTint, vec3(0.2126, 0.7152, 0.0722)), 1e-3));
+  }
+  vis *= 0.2 * u_sunScreen.z;
+  if (vis <= 0.001) return vec3(0.0);
+  vec2 asp = vec2(u_aspect, 1.0);
+  vec2 toC = 0.5 - sp;
+  vec3 f = vec3(0.0);
+  // fantasmas: posição ao longo da linha, raio, cor
+  const int GN = 5;
+  float gt[GN] = float[](0.45, 0.8, 1.25, 1.6, 2.1);
+  float gr[GN] = float[](0.03, 0.06, 0.02, 0.09, 0.05);
+  vec3 gc[GN] = vec3[](vec3(0.6, 0.8, 1.0), vec3(0.4, 1.0, 0.6), vec3(1.0, 0.6, 0.3), vec3(0.5, 0.5, 1.0), vec3(1.0, 0.8, 0.5));
+  for (int i = 0; i < GN; i++) {
+    vec2 c = sp + toC * gt[i];
+    float d = length((uv - c) * asp);
+    f += gc[i] * (1.0 - smoothstep(gr[i] * 0.7, gr[i], d)) * 0.35 + gc[i] * exp(-d * d / (gr[i] * gr[i] * 2.0)) * 0.15;
+  }
+  // anel colorido em volta do centro, mais forte com o sol perto do meio
+  float rc = length((uv - 0.5) * asp);
+  float ring = exp(-pow((rc - 0.42) / 0.025, 2.0));
+  f += vec3(1.0, 0.75, 0.55) * ring * 0.25 * (1.0 - smoothstep(0.0, 0.6, length(toC * asp)));
+  // estrela e faixa horizontal no sol
+  vec2 dv = (uv - sp) * asp;
+  float ds = length(dv);
+  float ang = atan(dv.y, dv.x);
+  float star = pow(abs(cos(ang * 3.0)), 30.0) * exp(-ds * 14.0) * 1.2;
+  float streak = exp(-abs(dv.y) * 180.0) * exp(-abs(dv.x) * 4.0) * 0.5;
+  f += vec3(1.0, 0.9, 0.8) * (star + streak) + vec3(1.0, 0.85, 0.7) * exp(-ds * 6.0) * 0.25;
+  return f * u_sunTint * vis * 0.06;
+}
 
 // Curva de tons no estilo ACES (aproximação de Krzysztof Narkowicz), canal a
 // canal. A versão com matrizes de cor jogava verdes escuros para preto puro
@@ -203,7 +248,7 @@ void main() {
   float rods = dot(scene, vec3(0.05, 0.53, 0.42));
   float scot = u_scotopic * (1.0 - smoothstep(0.004, 0.045, lumPre)) * 0.7;
   scene = mix(scene, rods * vec3(0.62, 0.8, 1.18), scot);
-  vec3 hdr = (scene + rays * u_raysStrength) * u_exposure;
+  vec3 hdr = (scene + rays * u_raysStrength + lensFlare(v_uv)) * u_exposure;
   hdr += texture(u_bloom, v_uv).rgb * u_bloomStrength;
   hdr *= u_tint;
   hdr *= 1.0 + u_lightning * 0.3;
@@ -504,6 +549,9 @@ export class PostProcess {
       u_time: params.time,
       u_lightning: params.lightning,
       u_scotopic: params.scotopic || 0,
+      u_sunScreen: params.sunScreen || [0, 0, 0],
+      u_sunTint: params.sunTint || [0, 0, 0],
+      u_aspect: this.width / Math.max(1, this.height),
     });
     this.pass(null, this.fxaa, {
       u_src: ldr.color, u_texel: [1 / ldr.width, 1 / ldr.height], u_enabled: params.fxaa ? 1 : 0, u_sharpen: params.sharpen || 0,

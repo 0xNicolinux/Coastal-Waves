@@ -694,7 +694,21 @@ function main() {
     // ---------------------------------------------------------- imagem final
     const night = env.u_night;
     const storm = settings.storm;
+    // Onde o sol cai na tela, para os reflexos da lente.
+    const sd = env.u_sunDir;
+    const sp = [camera.eye[0] + sd[0] * 5000, camera.eye[1] + sd[1] * 5000, camera.eye[2] + sd[2] * 5000];
+    const vp = camera.viewProj;
+    const cw = vp[3] * sp[0] + vp[7] * sp[1] + vp[11] * sp[2] + vp[15];
+    let sunScreen = [0, 0, 0];
+    if (cw > 0 && sd[1] > -0.02) {
+      const sx = (vp[0] * sp[0] + vp[4] * sp[1] + vp[8] * sp[2] + vp[12]) / cw;
+      const sy2 = (vp[1] * sp[0] + vp[5] * sp[1] + vp[9] * sp[2] + vp[13]) / cw;
+      const inside = Math.max(Math.abs(sx), Math.abs(sy2));
+      sunScreen = [sx * 0.5 + 0.5, sy2 * 0.5 + 0.5, (1 - smoothstep(0.85, 1.0, inside)) * smoothstep(-0.02, 0.06, sd[1])];
+    }
     post.render({
+      sunScreen,
+      sunTint: env.u_sunColor,
       exposure: env.exposure,
       bloomThreshold: 1.0,
       bloomStrength: 0.05 + 0.08 * night + 0.03 * storm,
