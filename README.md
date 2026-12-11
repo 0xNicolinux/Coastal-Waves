@@ -85,6 +85,10 @@ materiais ficam em `assets/textures/` e os personagens em `assets/characters/`
   (Copyright (c) 2026 crossps, licença MIT): o peso da luz dentro das nuvens e
   o tom frio nas sombras e quente nas luzes. Aviso da licença MIT em
   `LICENSES/world-turtle-MIT.txt`.
+- As skills em `.claude/skills` e os guias em `.claude/docs` vêm do
+  [Claude Code Game Studios](https://github.com/Donchitos/Claude-Code-Game-Studios)
+  (Copyright (c) 2026 Donchitos, licença MIT). Servem de método para as rodadas
+  de refino. Aviso da licença em `LICENSES/claude-code-game-studios-MIT.txt`.
 
 ## Como abrir
 
