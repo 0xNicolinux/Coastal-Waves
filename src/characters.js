@@ -28,9 +28,11 @@ function loadImage(url) {
 }
 
 export class Characters {
-  constructor(gl, people) {
+  constructor(gl, people, agentCount = 0) {
     this.gl = gl;
     this.people = people; // Float32Array, 8 números por pessoa
+    this.agentCount = agentCount; // moradores simulados (npc.js), atualizados a cada quadro
+    this.agentModels = [];
     this.ready = false;
     this.models = [];
     this.limit = Infinity;
@@ -103,10 +105,31 @@ export class Characters {
       ids.forEach((id, k) => instances.set(this.people.subarray(id * 8, id * 8 + 8), k * 8));
       return { index, count: ids.length, ...this.createVao(m, bin, instances) };
     });
+    // Moradores: cada um com um modelo fixo, num buffer que muda a cada quadro.
+    const agentPer = meta.models.map(() => []);
+    for (let i = 0; i < this.agentCount; i++) agentPer[Math.floor(rand() * layers) % layers].push(i);
+    this.agentModels = meta.models.map((m, index) => {
+      const ids = agentPer[index];
+      const data = new Float32Array(Math.max(1, ids.length) * 8);
+      return { index, ids, data, count: ids.length, ...this.createVao(m, bin, data, gl.DYNAMIC_DRAW) };
+    });
     this.ready = true;
   }
 
-  createVao(m, bin, instances) {
+  // Copia as instâncias dos moradores (8 números cada) para a placa.
+  setAgents(all) {
+    if (!this.ready) return;
+    const gl = this.gl;
+    for (const m of this.agentModels) {
+      if (!m.count) continue;
+      m.ids.forEach((id, k) => m.data.set(all.subarray(id * 8, id * 8 + 8), k * 8));
+      gl.bindBuffer(gl.ARRAY_BUFFER, m.inst);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, m.data);
+    }
+    gl.bindBuffer(gl.ARRAY_BUFFER, null);
+  }
+
+  createVao(m, bin, instances, usage = this.gl.STATIC_DRAW) {
     const gl = this.gl;
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
@@ -133,7 +156,7 @@ export class Characters {
 
     const inst = gl.createBuffer();
     gl.bindBuffer(gl.ARRAY_BUFFER, inst);
-    gl.bufferData(gl.ARRAY_BUFFER, instances.length ? instances : new Float32Array(8), gl.STATIC_DRAW);
+    gl.bufferData(gl.ARRAY_BUFFER, instances.length ? instances : new Float32Array(8), usage);
     gl.enableVertexAttribArray(4);
     gl.vertexAttribPointer(4, 4, gl.FLOAT, false, 32, 0);
     gl.vertexAttribDivisor(4, 1);
@@ -141,7 +164,7 @@ export class Characters {
     gl.vertexAttribPointer(5, 4, gl.FLOAT, false, 32, 16);
     gl.vertexAttribDivisor(5, 1);
     gl.bindVertexArray(null);
-    return { vao, indexCount: m.indices };
+    return { vao, inst, indexCount: m.indices };
   }
 
   // Máximo de pessoas na tela (no celular, em "Baixa", menos gente).
@@ -158,8 +181,15 @@ export class Characters {
   draw(program) {
     if (!this.ready) return;
     const gl = this.gl;
-    const share = Math.min(1, this.limit / Math.max(1, this.total));
+    const share = Math.min(1, this.limit / Math.max(1, this.total + this.agentCount));
     for (const m of this.models) {
+      const n = Math.ceil(m.count * share);
+      if (n === 0) continue;
+      program.set({ u_model: m.index });
+      gl.bindVertexArray(m.vao);
+      gl.drawElementsInstanced(gl.TRIANGLES, m.indexCount, gl.UNSIGNED_SHORT, 0, n);
+    }
+    for (const m of this.agentModels) {
       const n = Math.ceil(m.count * share);
       if (n === 0) continue;
       program.set({ u_model: m.index });

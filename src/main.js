@@ -10,6 +10,7 @@ import { beamGeometry, grassTuftGeometry, gullGeometry } from './geometry.js';
 import { buildProps, personGeometry } from './village.js';
 import { MaterialTextures } from './textures.js';
 import { Characters } from './characters.js';
+import { Town } from './npc.js';
 import { createCloudNoiseTexture } from './noise3d.js';
 import { OrbitCamera } from './camera.js';
 import { OceanAudio } from './audio.js';
@@ -134,9 +135,13 @@ function main() {
   const grassMesh = new Mesh(gl, { ...grassTuftGeometry(), instanceCount: 1 });
   // Personagens KayKit no lugar das pessoas feitas por código. Até carregarem
   // (ou se não carregarem), as pessoas simples continuam aparecendo.
-  const characters = new Characters(gl, props.people);
+  const town = new Town(props.nav, { heightAt: island.heightAt });
+  const characters = new Characters(gl, props.people, town.count);
   characters.load()
-    .then((n) => console.info(`Personagens: ${n} modelos carregados.`))
+    .then((n) => {
+      town.setClips(characters.clips, characters.fps);
+      console.info(`Personagens: ${n} modelos carregados.`);
+    })
     .catch((err) => console.warn('Personagens: ficam as pessoas simples.', err));
   const peopleMesh = (() => {
     const instances = props.people;
@@ -352,6 +357,8 @@ function main() {
     camera.update(dt);
     ocean.update(dt);
     const env = environment(dt);
+    town.update(dt, time, settings.hour, env.u_rain, camera.eye);
+    characters.setAgents(town.instances);
 
     const shoreDist = island.distanceAt(camera.eye[0], camera.eye[2]);
     audio.update(dt, {

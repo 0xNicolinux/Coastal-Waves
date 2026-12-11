@@ -373,7 +373,7 @@ export function buildProps(island, seed = 5) {
       b.color = [0.95, 0.94, 0.9];
       b.box(ax0 + 0.45, 3.0, z1 + 0.06, ax0 + aw - 0.45, 3.1, z1 + 0.075, MAT.PLAIN);
     }
-    houses.push({ x, z, ang, theta, inland, width, depth, floorY, wallH, wallColor, seed: houseSeed, row: opts.row ?? -1 });
+    houses.push({ x, z, ang, theta, inland, width, depth, floorY, wallH, wallColor, seed: houseSeed, row: opts.row ?? -1, shop: !!opts.shop });
     footprints.push([x, z, Math.hypot(width, depth + (opts.porch ? 3.4 : 0)) / 2 + 1.5]);
     b.setTransform();
   }
@@ -839,16 +839,9 @@ export function buildProps(island, seed = 5) {
     const [nx, nz] = at(theta + 0.002 * dirSign, inland);
     people.push([wx, 0, wz, headingOf(nx - wx, nz - wz), 0, rand(), lengthM, 0]);
   };
-  for (let i = 0; i < 16; i++) {
-    const theta = BAY_ANGLE + (rand() * 2 - 1) * (VILLAGE_SPAN - 0.12);
-    walk(theta, 15.2 + rand() * 4.6, 14 + rand() * 26, rand() < 0.5 ? 1 : -1);
-  }
-  for (let i = 0; i < 5; i++) {
-    const theta = BAY_ANGLE + (rand() - 0.5) * PLAZA.half * 1.4;
-    const [wx, wz] = at(theta, PLAZA.inner + 3 + rand() * 20);
-    const a = rand() * Math.PI * 2;
-    people.push([wx, 0, wz, a, 0, rand(), 4 + rand() * 6, 0]);
-  }
+  // Na rua e na praça andam agora os moradores com rotina (npc.js); aqui só
+  // se gastam os mesmos sorteios de antes para o resto da vila não mudar.
+  for (let i = 0; i < 16 * 5 + 5 * 5; i++) rand();
   for (let i = 0; i < 7; i++) {
     const theta = BAY_ANGLE + (rand() * 2 - 1) * (VILLAGE_SPAN + 0.25);
     walk(theta, 2.5 + rand() * 5, 20 + rand() * 40, rand() < 0.5 ? 1 : -1);
@@ -856,6 +849,7 @@ export function buildProps(island, seed = 5) {
 
   // ------------------------------------------------------------------ orla e praça
   // Postes de luz e bancos na beira da rua da orla, virados para o mar.
+  const benches = []; // [x, y do assento, z, direção]
   for (let t = -VILLAGE_SPAN + 0.02; t < VILLAGE_SPAN; t += 0.03) {
     const theta = BAY_ANGLE + t;
     if (Math.abs(angleDiff(theta, BAY_ANGLE + 0.11)) < 0.02) continue; // entrada do cais
@@ -870,6 +864,7 @@ export function buildProps(island, seed = 5) {
     // banco entre um poste e outro
     const [bx, bz] = at(theta + 0.015, 12.9);
     if (rand() < 0.7) {
+      benches.push([bx, heightAt(bx, bz) + 0.48, bz, headingOf(Math.cos(theta + 0.015), Math.sin(theta + 0.015))]);
       b.setTransform(bx, heightAt(bx, bz), bz, facingSea(theta + 0.015));
       b.color = [0.45, 0.32, 0.2];
       b.box(-0.9, 0.42, -0.22, 0.9, 0.48, 0.22, MAT.WOOD);
@@ -881,6 +876,7 @@ export function buildProps(island, seed = 5) {
   b.setTransform();
 
   // Feira na praça: barracas de lona dos dois lados, com o feirante atrás.
+  const stalls = [];
   const STALL_COLORS = [[0.85, 0.25, 0.18], [0.2, 0.45, 0.75], [0.95, 0.75, 0.2], [0.25, 0.6, 0.35], [0.92, 0.9, 0.85]];
   const GOODS = [[0.9, 0.5, 0.1], [0.85, 0.15, 0.1], [0.95, 0.85, 0.2], [0.35, 0.6, 0.2], [0.6, 0.35, 0.55], [0.8, 0.8, 0.78]];
   let stallN = 0;
@@ -920,6 +916,7 @@ export function buildProps(island, seed = 5) {
       const fz = z - Math.cos(ang) * 0.4;
       people.push([fx, 0, fz, headingOf(-Math.sin(ang), Math.cos(ang)), 4, rand(), 0, 0]);
       footprints.push([x, z, 2.2]);
+      stalls.push([x + -Math.sin(ang) * 2.0, z + Math.cos(ang) * 2.0, headingOf(Math.sin(ang), -Math.cos(ang))]);
       stallN++;
     }
   }
@@ -1167,6 +1164,164 @@ export function buildProps(island, seed = 5) {
     birds.push([x, 14 + rand() * 30, z, r, (rand() < 0.5 ? -1 : 1) * speed / r, rand() * 6.28, rand(), 0.85 + rand() * 0.3]);
   }
 
+  // ------------------------------------------------------------------ caminhos
+  // Grafo das ruas para os moradores: nós no meio de cada rua, nas
+  // transversais, na praça, no cais e nas descidas para a praia; e os lugares
+  // aonde eles vão (casa, cais, feira, lojas, bancos, praia, praça, igreja).
+  const nav = { nodes: [], adj: [], pois: [], homes: [] };
+  {
+    const addNode = (x, z, y = 0) => {
+      nav.nodes.push([x, y, z]);
+      nav.adj.push([]);
+      return nav.nodes.length - 1;
+    };
+    const link = (a, c) => {
+      if (a < 0 || c < 0 || a === c) return;
+      nav.adj[a].push(c);
+      nav.adj[c].push(a);
+    };
+    const STEP = 0.012;
+    const pierTheta = BAY_ANGLE + 0.11;
+    const spans = [VILLAGE_SPAN, ROWS[0].span, ROWS[1].span, ROWS[2].span];
+    const mids = STREETS.map(([a, c]) => (a + c) / 2);
+    const street = []; // por rua: [{ th, id }] em ordem de ângulo
+    for (let si = 0; si < STREETS.length; si++) {
+      const inland = mids[si];
+      const ths = [];
+      for (let t = -spans[si]; t <= spans[si] + 1e-6; t += STEP) ths.push(BAY_ANGLE + t);
+      for (const c of crossStreets) if (Math.abs(angleDiff(c, BAY_ANGLE)) <= spans[si]) ths.push(c);
+      ths.push(BAY_ANGLE);
+      if (si === 0) ths.push(pierTheta);
+      ths.sort((p, q) => p - q);
+      const list = [];
+      for (const th of ths) {
+        if (list.length && Math.abs(th - list[list.length - 1].th) < 0.003) continue;
+        // a igreja fecha as ruas de trás no meio da vila
+        const r = coast(th) - inland;
+        if (si >= 2 && Math.abs(angleDiff(th, BAY_ANGLE)) * r < 9) {
+          list.push({ th, id: -1 });
+          continue;
+        }
+        const [x, z] = at(th, inland);
+        list.push({ th, id: addNode(x, z) });
+      }
+      for (let k = 1; k < list.length; k++) link(list[k - 1].id, list[k].id);
+      street.push(list);
+    }
+    const nodeAt = (si, th) => {
+      const hit = street[si].find((n) => Math.abs(n.th - th) < 0.002);
+      return hit ? hit.id : -1;
+    };
+    const radial = (th, from, to, a, c) => {
+      // liga dois nós numa mesma direção, com nós no meio a cada ~4 m
+      const n = Math.max(1, Math.round(Math.abs(to - from) / 4));
+      let prev = a;
+      for (let k = 1; k < n; k++) {
+        const [x, z] = at(th, from + ((to - from) * k) / n);
+        const id = addNode(x, z);
+        link(prev, id);
+        prev = id;
+      }
+      link(prev, c);
+    };
+    // transversais
+    for (const c of crossStreets) {
+      for (let si = 0; si + 1 < STREETS.length; si++) {
+        const a = nodeAt(si, c);
+        const d = nodeAt(si + 1, c);
+        if (a >= 0 && d >= 0) radial(c, mids[si], mids[si + 1], a, d);
+      }
+    }
+    // praça: do calçadão até a porta da igreja
+    const churchDoor = addNode(...at(BAY_ANGLE, CHURCH_INLAND - 17));
+    radial(BAY_ANGLE, mids[0], mids[1], nodeAt(0, BAY_ANGLE), nodeAt(1, BAY_ANGLE));
+    radial(BAY_ANGLE, mids[1], CHURCH_INLAND - 17, nodeAt(1, BAY_ANGLE), churchDoor);
+    nav.pois.push({ kind: 'igreja', x: at(BAY_ANGLE, CHURCH_INLAND - 16.5)[0], y: 0, z: at(BAY_ANGLE, CHURCH_INLAND - 16.5)[1],
+      h: headingOf(-Math.cos(BAY_ANGLE), -Math.sin(BAY_ANGLE)), node: churchDoor });
+    // cais: da rua da orla até a ponta, sobre o deck
+    {
+      const ang = facingSea(pierTheta);
+      const [px, pz] = at(pierTheta, 8);
+      const pp = (lx, ls) => [px + lx * Math.cos(ang) - ls * Math.sin(ang), pz + lx * Math.sin(ang) + ls * Math.cos(ang)];
+      let prev = nodeAt(0, pierTheta);
+      for (const ls of [-5, 0]) {
+        const [x, z] = pp(0, ls);
+        const id = addNode(x, z, ls < 0 ? 0 : 1.7);
+        link(prev, id);
+        prev = id;
+      }
+      const deck = [];
+      for (let ls = 6; ls <= 72; ls += 6) {
+        const [x, z] = pp(0, ls);
+        const id = addNode(x, z, 1.7);
+        link(prev, id);
+        prev = id;
+        deck.push([ls, id]);
+      }
+      // lugares de pescar dos dois lados do cais (longe dos pescadores fixos)
+      const seaH = headingOf(-Math.sin(ang), Math.cos(ang));
+      for (const [ls, id] of deck) {
+        if (ls < 24) continue;
+        for (const side of [-1, 1]) {
+          const [x, z] = pp(side * 1.45, ls + 2);
+          nav.pois.push({ kind: 'pesca', x, y: 1.7, z, h: headingOf(side * Math.cos(ang), side * Math.sin(ang)), node: id });
+        }
+      }
+      const tip = deck[deck.length - 1][1];
+      for (const lx of [-5.5, 0.5, 4.8]) {
+        const [x, z] = pp(lx, 76.6);
+        nav.pois.push({ kind: 'pesca', x, y: 1.7, z, h: seaH, node: tip });
+      }
+    }
+    // descidas para a praia, entre um poste e o banco
+    for (let t = -VILLAGE_SPAN + 0.02; t < VILLAGE_SPAN; t += 0.06) {
+      const th = BAY_ANGLE + t + 0.006;
+      if (Math.abs(angleDiff(th, pierTheta)) < 0.025) continue;
+      const near = street[0].reduce((best, n) => (Math.abs(n.th - th) < Math.abs(best.th - th) ? n : best));
+      const [sx, sz] = at(th, 12);
+      const step = addNode(sx, sz);
+      link(near.id, step);
+      const [bx, bz] = at(th, 6);
+      const sand = addNode(bx, bz);
+      link(step, sand);
+      for (let k = 0; k < 2; k++) {
+        const [x, z] = at(th + (k - 0.5) * 0.006, 2.5 + k * 1.5);
+        nav.pois.push({ kind: 'praia', x, y: 0, z, h: headingOf(Math.cos(th), Math.sin(th)), node: sand });
+      }
+    }
+    // Liga um lugar ao nó mais perto.
+    const nearest = (x, z) => {
+      let best = -1;
+      let bd = Infinity;
+      nav.nodes.forEach(([nx, , nz], i) => {
+        const d = (nx - x) ** 2 + (nz - z) ** 2;
+        if (d < bd && nav.adj[i].length) {
+          bd = d;
+          best = i;
+        }
+      });
+      return best;
+    };
+    for (const [x, y, z, h] of benches) nav.pois.push({ kind: 'banco', x, y, z, h, node: nearest(x, z) });
+    for (const [x, z, h] of stalls) nav.pois.push({ kind: 'feira', x, y: 0, z, h, node: nearest(x, z) });
+    for (let k = 0; k < 8; k++) {
+      const th = BAY_ANGLE + (k % 2 ? 1 : -1) * (0.004 + 0.006 * (k >> 1));
+      const [x, z] = at(th, PLAZA.inner + 1.5 + (k % 3) * 1.6);
+      nav.pois.push({ kind: 'praca', x, y: 0, z, h: 0, node: nearest(x, z) });
+    }
+    for (const h of houses) {
+      if (h.row < 0) continue;
+      const [x, z] = at(h.theta, h.inland - h.depth / 2 - 0.35);
+      const node = nearest(x, z);
+      const face = headingOf(-Math.cos(h.theta), -Math.sin(h.theta));
+      nav.homes.push({ x, y: 0, z, h: face, node, shop: h.shop });
+      if (h.shop) {
+        const [sx, sz] = at(h.theta, h.inland - h.depth / 2 - 1.0);
+        nav.pois.push({ kind: 'loja', x: sx, y: 0, z: sz, h: face, node });
+      }
+    }
+  }
+
   return {
     birds: new Float32Array(birds.flat()),
     geometry: b.build(),
@@ -1174,6 +1329,8 @@ export function buildProps(island, seed = 5) {
     mask,
     maskRes: res,
     lampHeight,
+    nav,
+    houses,
     routes: new Float32Array(Array.from({ length: 16 }, (_, i) => {
       const R = routes[i >> 2];
       return R ? [R.cx, R.cz, R.w, R.heel][i & 3] : 0;

@@ -1834,7 +1834,7 @@ void main() {
     else clip = PARADO;
     base.y = terrainSample(base.xz).r;
     stayHome = max(u_night * 0.9, u_rain * 0.7);
-  } else {
+  } else if (type < 5.5) {
     // Pescador de rede na beira da praia: lança a tarrafa, espera e puxa.
     float P = clipLen(JOGANDO) + 4.0 + clipLen(PEGANDO) * 2.0 + 2.0;
     float lt = mod(u_time + ph * P, P);
@@ -1844,6 +1844,15 @@ void main() {
     else clip = PARADO;
     base.y = terrainSample(base.xz).r;
     stayHome = max(u_night * 0.8, u_rain * 0.8);
+  } else {
+    // Morador com rotina (npc.js): lugar, direção e clipe já vêm prontos.
+    seed = clamp((type - 6.0) / 0.4, 0.0, 0.999);
+    clip = int(a_instance2.y + 0.5);
+    tClip = u_time - a_instance2.z;
+    rate = abs(a_instance2.w);
+    rod = a_instance2.w < 0.0;
+    base.y = max(terrainSample(base.xz).r, a_instance.y);
+    if (rate < 1e-4) stayHome = 2.0; // em casa
   }
 
   if (fract(seed * 17.7) < stayHome) {
