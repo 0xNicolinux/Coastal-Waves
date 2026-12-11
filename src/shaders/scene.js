@@ -571,6 +571,28 @@ void main() {
   float mortar = 0.0;
 
   if ((u_texBits & 0x1F) == 0x1F) {
+    // Mistura pela altura de cada foto: na divisa entre dois chãos aparece o
+    // que for mais alto em cada ponto (grama entre as pedras do calçamento,
+    // rocha saindo da areia, areia acumulada nas frestas), em vez de uma
+    // transparência uniforme. HB é a largura da faixa de transição.
+    {
+      const float HB = 0.18;
+      float hS = wSand > 0.002 ? texExtraG(1, xz / SAND_SCALE, dxz / SAND_SCALE, dyz / SAND_SCALE).r : 0.0;
+      float hG = wGrass > 0.002 ? texExtraG(0, xz / GRASS_SCALE, dxz / GRASS_SCALE, dyz / GRASS_SCALE).r : 0.0;
+      float hR = wRock > 0.002 ? texExtraG(2, xz / ROCK_SCALE, dxz / ROCK_SCALE, dyz / ROCK_SCALE).r : 0.0;
+      float hD = wDirt > 0.002 ? texExtraG(4, xz / DIRT_SCALE, dxz / DIRT_SCALE, dyz / DIRT_SCALE).r : 0.0;
+      float hP = wPave > 0.002 ? texExtraG(3, xz / PAVE_SCALE, dxz / PAVE_SCALE, dyz / PAVE_SCALE).r : 0.0;
+      // De longe a transição volta a ser suave (a foto vira média e cintila).
+      float k = mix(1.0, 0.25, detailFade);
+      float top = max(max(max(hS * k + wSand, hG * k + wGrass), max(hR * k + wRock, hD * k + wDirt)), hP * k + wPave) - HB;
+      wSand = wSand > 0.002 ? max(hS * k + wSand - top, 0.0) : 0.0;
+      wGrass = wGrass > 0.002 ? max(hG * k + wGrass - top, 0.0) : 0.0;
+      wRock = wRock > 0.002 ? max(hR * k + wRock - top, 0.0) : 0.0;
+      wDirt = wDirt > 0.002 ? max(hD * k + wDirt - top, 0.0) : 0.0;
+      wPave = wPave > 0.002 ? max(hP * k + wPave - top, 0.0) : 0.0;
+      float wn = 1.0 / max(wSand + wGrass + wRock + wDirt + wPave, 1e-4);
+      wSand *= wn; wGrass *= wn; wRock *= wn; wDirt *= wn; wPave *= wn;
+    }
     // Parallax só na camada que domina este ponto (é a que o olho percebe).
     float wMax = max(max(max(wSand, wGrass), max(wRock, wDirt)), wPave);
     int dom = 1;
@@ -860,8 +882,10 @@ void main() {
 
   if (v_mat == 1) {
     // Parede rebocada, com janelas, portas, venezianas e barrado.
+    float wallH = 0.5; // altura do relevo do reboco (0 a 1)
     if (texOn(5)) {
       Relief r = relief(5, uv * 0.5, N, v_world, V, 0.006, pomFade);
+      wallH = r.ex.r;
       albedo = reliefTint(5, r, albedo) * cavity(r.ex.r);
       N = reliefNormal(5, r, 1.3);
       pomShadow = r.shadow;
@@ -875,6 +899,22 @@ void main() {
     float cellU = floor(uv.x / 2.7);
     float fu = (fract(uv.x / 2.7) - 0.5) * 2.7;
     float wseed = fract(seed);
+    // Desgaste do reboco (cada casa com o seu grau, de nova a bem gasta):
+    float age = hash12(vec2(wseed * 13.1, 9.7));
+    vec2 wq = vec2(uv.x, uv.y);
+    // umidade que sobe do chão, com borda irregular e esverdeada embaixo
+    float dampTop = 0.5 + 0.9 * age + 0.45 * (fbm3(wq * vec2(0.9, 0.5) + wseed * 31.0) - 0.5);
+    float damp = 1.0 - smoothstep(dampTop - 0.45, dampTop + (wallH - 0.5) * 0.3, uv.y);
+    albedo = mix(albedo, albedo * mix(vec3(0.7, 0.68, 0.6), vec3(0.55, 0.64, 0.48), 1.0 - smoothstep(0.0, 0.6, uv.y)), damp * (0.4 + 0.45 * age));
+    // pintura descascada mostrando o reboco cru por baixo (mais perto do chão e dos cantos)
+    float peelN = fbm3(wq * 2.6 + wseed * 57.0) + (wallH - 0.5) * 0.25 + damp * 0.1 - uv.y * 0.015;
+    float peelT = 0.84 - age * 0.07;
+    float peel = smoothstep(peelT, peelT + 0.02, peelN) * step(0.3, age);
+    float peelRim = smoothstep(peelT - 0.025, peelT, peelN) * (1.0 - peel) * step(0.3, age);
+    albedo *= 1.0 - 0.35 * peelRim;
+    albedo = mix(albedo, vec3(0.7, 0.67, 0.6) * (0.85 + 0.3 * wallH), peel);
+    // sujeira de vento e maresia: manchas grandes e suaves
+    albedo *= 1.0 - 0.12 * age * smoothstep(0.45, 0.8, fbm3(wq * 0.35 + wseed * 7.0));
     // w >= 2: parede cega (lateral de casa geminada, platibanda, base da caixa d'água)
     float openings = 1.0 - step(1.5, seed);
     float cellSeed = hash12(vec2(cellU, fl) + wseed * 91.0);
@@ -893,8 +933,14 @@ void main() {
                       * step(0.4, wseed) * (door ? 0.0 : 1.0) * step(0.0, uv.y) * openings;
     float slats = 0.8 + 0.2 * step(0.5, fract(fv * 9.0));
     albedo = mix(albedo, shutter * slats, shutterMask);
-    // barrado mais escuro embaixo
-    float plinth = 1.0 - smoothstep(0.55, 0.6, uv.y);
+    // escorridos de chuva debaixo do peitoril das janelas
+    float below = y0 - fv;
+    float streak = step(0.0, below) * (1.0 - smoothstep(0.2, 1.4 + age, below)) * step(abs(fu), halfW + 0.1)
+                 * smoothstep(0.35, 0.75, vnoise(vec2(fu * 11.0 + cellU * 7.0, below * 0.6)))
+                 * openings * (door ? 0.0 : 1.0) * step(0.0, uv.y);
+    albedo *= 1.0 - streak * (0.12 + 0.18 * age);
+    // barrado mais escuro embaixo (só em parte das casas; a borda segue a umidade)
+    float plinth = (1.0 - smoothstep(0.55, 0.6, uv.y)) * step(0.35, wseed);
     albedo = mix(albedo, albedo * vec3(0.55, 0.53, 0.5), plinth);
     if (inWin > 0.5) {
       if (door) {
@@ -938,6 +984,13 @@ void main() {
     N = normalize(N + (across - 0.5) * 0.4 * normalize(cross(N, vec3(0.0, 1.0, 0.0)) + 1e-4));
     specAmount = 0.05;
     }
+    // Liquens amarelo-acinzentados e escorridos escuros perto do beiral (v = 0
+    // no beiral), onde a água da chuva pinga e a telha demora a secar.
+    float eave = 1.0 - smoothstep(0.0, 1.6, uv.y);
+    float lichen = smoothstep(0.58, 0.78, fbm3(v_world.xz * 1.4 + 3.0) + 0.15 * eave);
+    albedo = mix(albedo, vec3(0.5, 0.5, 0.38) * (0.8 + 0.4 * vnoise(v_world.xz * 9.0)), lichen * (0.3 + 0.45 * eave));
+    float rstreak = smoothstep(0.55, 0.85, vnoise(vec2(uv.x * 2.2, uv.y * 0.2)));
+    albedo *= 1.0 - 0.3 * rstreak * (1.0 - smoothstep(0.0, 3.5, uv.y));
   } else if (v_mat == 3) {
     // Torre do farol: faixas vermelhas e brancas.
     float band = step(0.5, fract((uv.y - 1.2) / 5.7));
@@ -991,6 +1044,16 @@ void main() {
     albedo *= (0.8 + 0.3 * hash12(vec2(floor(uv.y / 0.28), 1.0))) * (1.0 - 0.6 * (1.0 - smoothstep(0.0, 0.06, plank)));
     albedo *= 0.9 + 0.2 * vnoise(vec2(uv.x * 0.8, uv.y * 12.0));
     }
+    // Madeira na beira do mar: limo verde-escuro e cracas onde a maré cobre,
+    // faixa molhada logo acima e tábuas de cima desbotadas pelo sol e pelo sal.
+    float wl = v_world.y + 0.15; // altura acima do nível médio do mar
+    float slime = 1.0 - smoothstep(0.1, 0.55 + 0.25 * vnoise(v_world.xz * 3.0 + v_world.y), wl);
+    float wetBand = 1.0 - smoothstep(0.4, 1.3, wl);
+    albedo = mix(albedo, albedo * 0.62, wetBand * (1.0 - slime));
+    albedo = mix(albedo, vec3(0.06, 0.09, 0.05) * (0.7 + 0.6 * vnoise(v_world.xz * 14.0 + v_world.y * 9.0)), slime * 0.85);
+    float bleach = smoothstep(0.7, 0.95, N.y) * (0.35 + 0.4 * vnoise(v_world.xz * 0.7));
+    albedo = mix(albedo, vec3(dot(albedo, vec3(0.333))) * 1.25, bleach * 0.5);
+    if (slime > 0.3) { specAmount = 0.3; gloss = 60.0; rough = min(rough < 0.0 ? 0.35 : rough, 0.35); }
   } else if (v_mat == 8) {
     // Folha de coqueiro: dois lados, deixa a luz passar, pontas amareladas.
     twoSided = true;
