@@ -675,6 +675,13 @@ void main() {
   float rough = clamp(mix(ex.b, 0.22, wet), 0.08, 1.0);
   vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.55 + 0.45 * N.y) * ao);
   col += u_sunColor * ggxSpec(N, V, u_sunDir, rough, 0.04) * shadow * occl;
+  {
+    // Reflexo do céu no chão (areia molhada e calçada na chuva brilham).
+    vec3 R = reflect(-V, N);
+    R.y = abs(R.y) * 0.85 + 0.15;
+    vec3 env = mix(skyEnv(normalize(R)), u_ambient * 1.6, smoothstep(0.2, 0.85, rough));
+    col += env * envBRDFApprox(0.04, rough, max(dot(N, V), 1e-3)) * occl * ao * mix(0.35, 1.0, shadow);
+  }
   col += albedo * lighthouseLight(v_world, N);
   // Luz das janelas no chão perto das casas, à noite.
   col += albedo * vec3(1.0, 0.62, 0.3) * mask.a * u_night * 0.12;
@@ -884,7 +891,9 @@ void main() {
     // Parede rebocada, com janelas, portas, venezianas e barrado.
     float wallH = 0.5; // altura do relevo do reboco (0 a 1)
     if (texOn(5)) {
-      Relief r = relief(5, uv * 0.5, N, v_world, V, 0.006, pomFade);
+      // cada casa lê o reboco de um trecho diferente da foto (não se repete de casa em casa)
+      vec2 wOff = hash22(vec2(fract(seed) * 71.0, 3.3)) * 7.0;
+      Relief r = relief(5, uv * 0.5 + wOff, N, v_world, V, 0.006, pomFade);
       wallH = r.ex.r;
       albedo = reliefTint(5, r, albedo) * cavity(r.ex.r);
       N = reliefNormal(5, r, 1.3);
@@ -963,7 +972,8 @@ void main() {
     // Telha de barro: foto, se houver, ou fileiras desenhadas por código.
     if (texOn(6)) {
       // ~12 telhas de 18 cm por repetição
-      Relief r = relief(6, uv / 2.2, N, v_world, V, 0.022, pomFade);
+      vec2 rOff = hash22(vec2(fract(seed) * 53.0, 8.1)) * 5.0;
+      Relief r = relief(6, uv / 2.2 + rOff, N, v_world, V, 0.022, pomFade);
       albedo = reliefTint(6, r, albedo) * cavity(r.ex.r);
       albedo = mix(albedo, vec3(0.2, 0.22, 0.14), smoothstep(0.6, 0.85, fbm3(v_world.xz * 0.6)) * 0.25);
       N = reliefNormal(6, r, 1.4);
@@ -1134,6 +1144,20 @@ void main() {
     vec3 H = normalize(V + u_sunDir);
     float spec = pow(max(dot(N, H), 0.0), gloss) * specAmount * (gloss + 8.0) / 32.0;
     col += u_sunColor * spec * shadow * ndl;
+  }
+  // Reflexo do céu (especular do ambiente): o céu na direção refletida, mais
+  // borrado e mais fraco quanto mais áspera a superfície, pesado pela BRDF de
+  // ambiente e apagado nas frestas e na sombra. Deixa a madeira molhada, as
+  // telhas na chuva e as bordas das paredes com o brilho do céu.
+  {
+    float rr = rough >= 0.0 ? clamp(mix(rough, 0.25, wet), 0.08, 1.0)
+      : clamp(mix(0.9, sqrt(2.0 / (gloss + 2.0)), smoothstep(0.02, 0.4, specAmount)), 0.08, 1.0);
+    vec3 R = reflect(-V, N);
+    R.y = abs(R.y) * 0.85 + 0.15;
+    vec3 env = mix(skyEnv(normalize(R)), u_ambient * 1.6, smoothstep(0.2, 0.85, rr));
+    float specOcc = occl * min(ao, 1.0) * mix(0.35, 1.0, shadow);
+    float foliage = (v_mat == 11 || v_mat == 13) ? 0.3 : 1.0;
+    col += env * envBRDFApprox(0.04, rr, max(dot(N, V), 1e-3)) * specOcc * foliage;
   }
   // Luz atravessando folhas contra o sol.
   float back = pow(max(dot(-V, u_sunDir), 0.0), 3.0) * 0.7 + max(dot(-N, u_sunDir), 0.0) * 0.3;

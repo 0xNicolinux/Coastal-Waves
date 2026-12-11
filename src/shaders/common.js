@@ -146,6 +146,14 @@ vec3 skyColor(vec3 dir, float sunDisk) {
   return skyBase(dir, sunDisk, cloudCover(normalize(dir)));
 }
 
+// Céu barato para reflexos borrados (especular do ambiente): só o degradê,
+// acinzentado na tempestade, sem nuvens, estrelas nem sol.
+vec3 skyEnv(vec3 dir) {
+  vec3 col = skyGradient(vec3(dir.x, max(dir.y, 0.0), dir.z));
+  float lum = dot(col, vec3(0.299, 0.587, 0.114));
+  return mix(col, vec3(lum) * vec3(0.75, 0.8, 0.88), u_storm * 0.65);
+}
+
 vec3 fogColor(vec3 dir) {
   vec3 fogCol = skyGradient(vec3(dir.x, 0.02, dir.z));
   float lum = dot(fogCol, vec3(0.299, 0.587, 0.114));
@@ -460,6 +468,17 @@ float ggxSpec(vec3 N, vec3 V, vec3 L, float rough, float f0) {
   float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
   float F = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
   return min(D * vis * F * 0.25 * ndl, 8.0);
+}
+// BRDF de ambiente pré-integrada (aproximação analítica de Karis para o
+// "split-sum"): quanto do céu refletido chega ao olho, pela aspereza e pelo
+// ângulo de visão. f0 é a refletância de frente (0,04 para não-metais).
+float envBRDFApprox(float f0, float rough, float ndv) {
+  const vec4 c0 = vec4(-1.0, -0.0275, -0.572, 0.022);
+  const vec4 c1 = vec4(1.0, 0.0425, 1.04, -0.04);
+  vec4 r = rough * c0 + c1;
+  float a004 = min(r.x * r.x, exp2(-9.28 * ndv)) * r.x + r.y;
+  vec2 AB = vec2(-1.04, 1.04) * a004 + r.zw;
+  return f0 * AB.x + AB.y;
 }
 // Fundo das frestas mais escuro (complementa a oclusão do mapa).
 float cavity(float h) {
