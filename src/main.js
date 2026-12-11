@@ -70,6 +70,23 @@ const settings = {
   quality: matchMedia('(pointer: coarse)').matches ? 'baixa' : 'media',
 };
 
+// Os ajustes ficam guardados no navegador e voltam na próxima visita.
+const SAVE_KEY = 'coastal-waves:ajustes';
+try {
+  const saved = JSON.parse(globalThis.localStorage.getItem(SAVE_KEY) || '{}');
+  for (const k of Object.keys(settings)) {
+    if (typeof saved[k] === typeof settings[k]) settings[k] = saved[k];
+  }
+  if (!['baixa', 'media', 'alta'].includes(settings.quality)) settings.quality = 'media';
+} catch { /* sem armazenamento: segue com o padrão */ }
+let saveTimer = 0;
+function saveSettings() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => {
+    try { globalThis.localStorage.setItem(SAVE_KEY, JSON.stringify(settings)); } catch { /* sem armazenamento */ }
+  }, 400);
+}
+
 function showError(message) {
   const el = document.getElementById('error');
   el.hidden = false;
@@ -769,6 +786,7 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
       settings[key] = parseFloat(input.value);
       out.textContent = fmt(settings[key]);
       if (after) after(settings[key]);
+      saveSettings();
     });
     sync();
     return sync;
@@ -787,13 +805,14 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
   bindRange('choppy', 'choppy', (v) => v.toFixed(1), onChoppy);
 
   $('timeFlow').checked = settings.timeFlow;
-  $('timeFlow').addEventListener('change', (e) => { settings.timeFlow = e.target.checked; });
+  $('timeFlow').addEventListener('change', (e) => { settings.timeFlow = e.target.checked; saveSettings(); });
 
   const quality = $('quality');
   quality.value = settings.quality;
   quality.addEventListener('change', () => {
     settings.quality = quality.value;
     onQuality(quality.value);
+    saveSettings();
   });
 
   for (const btn of document.querySelectorAll('[data-preset]')) {
@@ -804,6 +823,8 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
       syncAngle();
       syncStorm();
       onWeather();
+      saveSettings();
+      for (const b of document.querySelectorAll('[data-preset]')) b.setAttribute('aria-pressed', String(b === btn));
     });
   }
   for (const btn of document.querySelectorAll('[data-view]')) {
@@ -826,10 +847,39 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView }) {
   });
   if (matchMedia('(max-width: 640px)').matches) panel.classList.add('closed');
 
+  // Modo foto: a tecla H (ou o botão) esconde toda a interface.
+  const photo = $('photo');
+  const setPhoto = (on) => {
+    document.body.classList.toggle('photo', on);
+    photo.setAttribute('aria-pressed', String(on));
+  };
+  photo.addEventListener('click', () => setPhoto(true));
+  window.addEventListener('keydown', (e) => {
+    if (e.target instanceof HTMLInputElement || e.target.tagName === 'SELECT') return;
+    if (e.key === 'h' || e.key === 'H') setPhoto(!document.body.classList.contains('photo'));
+    else if (e.key === 'Escape') setPhoto(false);
+  });
+
+  // Relógio no canto: hora do jogo e o tempo que faz.
+  const clock = $('clock');
+  const weatherWord = () => {
+    if (settings.storm > 0.6) return 'Tempestade';
+    if (settings.storm > 0.3) return 'Chuvoso';
+    if (settings.storm > 0.15) return 'Nublado';
+    const h = settings.hour;
+    return h < 5 || h >= 19 ? 'Noite clara' : 'Céu aberto';
+  };
+  let lastClock = '';
+  const updateClock = () => {
+    const text = `${fmtHour(settings.hour)} · ${weatherWord()} · vento ${Math.round(settings.wind * 3.6)} km/h`;
+    if (text !== lastClock) { clock.textContent = text; lastClock = text; }
+  };
+  updateClock();
+
   const fps = $('fps');
   return {
-    setFps: (v) => { fps.textContent = `${v} fps`; },
-    syncHour,
+    setFps: (v) => { fps.textContent = `${v} fps`; updateClock(); },
+    syncHour: () => { syncHour(); updateClock(); },
   };
 }
 

@@ -1,9 +1,11 @@
 :root {
-  --panel-bg: rgba(10, 18, 28, 0.72);
-  --panel-border: rgba(255, 255, 255, 0.12);
-  --text: #e8eef4;
-  --muted: #9fb0c0;
-  --accent: #5cc8d6;
+  --panel-bg: rgba(9, 16, 25, 0.62);
+  --panel-border: rgba(255, 255, 255, 0.1);
+  --text: #eef3f7;
+  --muted: #94a7b8;
+  --accent: #6fd3df;
+  --accent-soft: rgba(111, 211, 223, 0.18);
+  --track: rgba(255, 255, 255, 0.14);
 }
 
 * { box-sizing: border-box; }
@@ -56,8 +58,12 @@ body.failed #panel { display: none; }
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--panel-border);
-  border-radius: 12px;
+  border-radius: 14px;
   padding: 12px 14px;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+  transition: opacity 0.25s ease;
 }
 #panel.closed { width: auto; }
 #panel.closed #controls { display: none; }
@@ -76,13 +82,45 @@ h2 {
   color: var(--muted);
   margin: 0 0 8px;
 }
-section { margin-top: 14px; }
+section { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--panel-border); }
+#controls > section:first-child { border-top: 0; padding-top: 0; }
+#controls > section.row { padding-top: 12px; }
 
 label { display: block; margin: 8px 0; }
 label output { float: right; color: var(--accent); font-variant-numeric: tabular-nums; }
 label.check, label.inline { display: flex; align-items: center; gap: 8px; }
 
-input[type="range"] { width: 100%; accent-color: var(--accent); margin-top: 4px; }
+/* Controle deslizante com trilho fino e botão redondo. */
+input[type="range"] {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  height: 18px;
+  margin-top: 4px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 4px; border-radius: 2px; background: var(--track);
+}
+input[type="range"]::-moz-range-track {
+  height: 4px; border-radius: 2px; background: var(--track);
+}
+input[type="range"]::-moz-range-progress {
+  height: 4px; border-radius: 2px; background: var(--accent);
+}
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 14px; height: 14px; margin-top: -5px;
+  border-radius: 50%; background: var(--text);
+  border: 2px solid var(--accent);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.5);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 12px; height: 12px;
+  border-radius: 50%; background: var(--text);
+  border: 2px solid var(--accent);
+}
 input[type="checkbox"] { accent-color: var(--accent); }
 
 button, select {
@@ -99,7 +137,7 @@ button:focus-visible, select:focus-visible, input:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
-button[aria-pressed="true"] { border-color: var(--accent); }
+button[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); }
 select option { color: #000; }
 
 .presets { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
@@ -107,7 +145,49 @@ select option { color: #000; }
 .hint { color: var(--muted); font-size: 12px; margin: 8px 0 0; }
 #fps { color: var(--muted); font-size: 12px; margin-left: auto; font-variant-numeric: tabular-nums; }
 
+/* Relógio do jogo no canto de cima. */
+#clock {
+  position: fixed;
+  top: max(12px, env(safe-area-inset-top));
+  left: max(12px, env(safe-area-inset-left));
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--panel-bg);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--panel-border);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.01em;
+  pointer-events: none;
+  transition: opacity 0.25s ease;
+}
+body.failed #clock { display: none; }
+
+/* Modo foto: some tudo, e um aviso aparece por alguns segundos. */
+#photo-hint {
+  position: fixed;
+  left: 50%;
+  bottom: max(18px, env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  margin: 0;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.45);
+  color: var(--text);
+  font-size: 13px;
+  pointer-events: none;
+  opacity: 0;
+}
+body.photo #panel, body.photo #clock { opacity: 0; pointer-events: none; visibility: hidden; }
+body.photo #photo-hint { animation: hint 3s ease forwards; }
+@keyframes hint {
+  0%, 70% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
 @media (max-width: 640px) {
+  #clock { font-size: 12px; max-width: calc(100% - 140px); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   #panel { width: calc(100% - 24px); max-height: 60%; }
   #panel.closed { width: auto; }
 }
