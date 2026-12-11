@@ -424,6 +424,30 @@ void main() {
 }
 `;
 
+// Cor do gramado num ponto, usada pelo chão e pelas folhas para os dois
+// combinarem: verdes naturais em manchas grandes, partes mais secas e as
+// falhas de terra com borda quebrada. Só ruído barato (roda em cada folha).
+const GRASS_FIELD = `
+float grassMacro(vec2 xz, float f) {
+  return vnoise(xz * f) * 0.65 + vnoise(xz * f * 2.7 + 11.0) * 0.35;
+}
+vec3 grassFieldColor(vec2 xz) {
+  float m1 = grassMacro(xz, 0.05);
+  float m2 = grassMacro(xz + 31.0, 0.013);
+  float m3 = vnoise(xz * 0.7 + 5.0);
+  vec3 fresh = vec3(0.05, 0.12, 0.018);
+  vec3 olive = vec3(0.08, 0.105, 0.026);
+  vec3 dry = vec3(0.17, 0.145, 0.06);
+  vec3 c = mix(fresh, olive, smoothstep(0.3, 0.72, m1));
+  c = mix(c, dry, smoothstep(0.55, 0.85, m2) * 0.5);
+  return c * (0.85 + 0.3 * m3);
+}
+float grassBare(vec2 xz) {
+  float n = grassMacro(xz + 3.0, 0.11) + (vnoise(xz * 1.7) - 0.5) * 0.2;
+  return smoothstep(0.74, 0.86, n);
+}
+`;
+
 export const TERRAIN_FS = `${HEADER}
 ${ENV_UNIFORMS}
 ${NOISE}
@@ -431,29 +455,55 @@ ${SHORE}
 ${SHADOW}
 ${MATERIAL_TEXTURES}
 ${CLOUDS}
+${GRASS_FIELD}
 uniform sampler2D u_groundMask; // r: calçamento, g: trilha, a: perto de casas
 uniform float u_grassRadius;    // até onde há folhas de grama de verdade
+uniform float u_grassNear;      // até onde vai o anel denso de folhas
 in vec3 v_world;
 out vec4 o_color;
 ${SKY}
 
 // Escala (metros por repetição) e profundidade do relevo (em uv) de cada chão.
 const float SAND_SCALE = 3.0;
-const float GRASS_SCALE = 2.5;
+const float GRASS_SCALE = 3.0;
 const float ROCK_SCALE = 5.0;
 const float DIRT_SCALE = 3.0;
 const float PAVE_SCALE = 2.5;
 
 // Uma camada de chão já com relevo: soma cor, relevo e extra com o peso w.
-void groundLayer(int layer, float scale, float w, vec2 p, vec2 dx, vec2 dy,
+// Contra a repetição: lê a foto duas vezes (a segunda girada, menor e
+// deslocada) e mistura as duas com um ruído que não se repete, mantendo o
+// contraste; e uma terceira leitura bem maior dá manchas de claro e escuro.
+// Na grama só vale o claro e escuro da foto: a cor vem do gramado
+// (grassFieldColor), a mesma das folhas de verdade.
+void groundLayer(int layer, float scale, float w, vec2 p, vec2 dx, vec2 dy, float detailFade,
                  inout vec3 albedo, inout vec3 tn, inout vec3 ex) {
   if (w < 0.002) return;
+  const mat2 R = mat2(0.6, -0.8, 0.8, 0.6);
   vec2 uv = p / scale;
   vec2 gx = dx / scale;
   vec2 gy = dy / scale;
-  albedo += texColorNoTileG(layer, uv, gx, gy) * w;
-  tn += texNormalG(layer, uv, gx, gy) * w;
-  ex += texExtraG(layer, uv, gx, gy) * w;
+  vec2 uv2 = R * uv * 0.83 + vec2(0.31, 0.67);
+  vec2 gx2 = R * gx * 0.83;
+  vec2 gy2 = R * gy * 0.83;
+  float m = smoothstep(0.2, 0.8, vnoise(uv * 1.37 + 4.0) * 0.7 + vnoise(uv * 3.1) * 0.3);
+  float keep = inversesqrt(m * m + (1.0 - m) * (1.0 - m));
+  vec3 avg = u_texAvg[layer];
+  vec3 c = avg + (mix(texColorG(layer, uv, gx, gy), texColorG(layer, uv2, gx2, gy2), m) - avg) * keep;
+  vec2 uv3 = R * uv * 0.19 + 0.37;
+  float lb = dot(texColorG(layer, uv3, R * gx * 0.19, R * gy * 0.19), vec3(0.333));
+  c = max(c, 0.0) * clamp(mix(1.0, lb / max(dot(avg, vec3(0.333)), 0.02), 0.5), 0.6, 1.5);
+  if (layer == 0) {
+    const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
+    float detail = clamp(pow(dot(c, LUMA) / max(dot(avg, LUMA), 0.02), 0.7), 0.6, 1.45);
+    c = grassFieldColor(p) * mix(1.0, detail, detailFade);
+  }
+  albedo += c * w;
+  vec3 na = texNormalG(layer, uv, gx, gy);
+  vec3 nb = texNormalG(layer, uv2, gx2, gy2);
+  nb.xy = transpose(R) * nb.xy; // de volta para a direção da primeira leitura
+  tn += normalize(mix(na, nb, m)) * w;
+  ex += mix(texExtraG(layer, uv, gx, gy), texExtraG(layer, uv2, gx2, gy2), m) * w;
 }
 
 // Calçamento de pedras (paralelepípedos) com rejunte, desenhado por código.
@@ -542,22 +592,27 @@ void main() {
     albedo = vec3(0.0);
     vec3 tn = vec3(0.0, 0.0, 1e-3);
     ex = vec3(0.0);
-    groundLayer(1, SAND_SCALE, wSand, p, dxz, dyz, albedo, tn, ex);
-    groundLayer(0, GRASS_SCALE, wGrass, p, dxz, dyz, albedo, tn, ex);
-    groundLayer(2, ROCK_SCALE, wRock, p, dxz, dyz, albedo, tn, ex);
-    groundLayer(4, DIRT_SCALE, wDirt, p, dxz, dyz, albedo, tn, ex);
-    groundLayer(3, PAVE_SCALE, wPave, p, dxz, dyz, albedo, tn, ex);
+    groundLayer(1, SAND_SCALE, wSand, p, dxz, dyz, detailFade, albedo, tn, ex);
+    groundLayer(0, GRASS_SCALE, wGrass, p, dxz, dyz, detailFade, albedo, tn, ex);
+    groundLayer(2, ROCK_SCALE, wRock, p, dxz, dyz, detailFade, albedo, tn, ex);
+    groundLayer(4, DIRT_SCALE, wDirt, p, dxz, dyz, detailFade, albedo, tn, ex);
+    groundLayer(3, PAVE_SCALE, wPave, p, dxz, dyz, detailFade, albedo, tn, ex);
     float wSum = wSand + wGrass + wRock + wDirt + wPave;
     albedo /= max(wSum, 1e-3);
     ex /= max(wSum, 1e-3);
 
     // Variação grande (manchas de cor no terreno) para a repetição sumir de longe.
     albedo *= 0.86 + 0.28 * n1;
-    // Manchas de terra no meio da grama.
-    float patches = smoothstep(0.62, 0.75, fbm(xz * 0.08 + 3.0)) * 0.6 * wGrass;
-    albedo = mix(albedo, texColorG(4, p / DIRT_SCALE, dxz / DIRT_SCALE, dyz / DIRT_SCALE), patches);
-    // Debaixo das folhas de grama o chão fica na sombra delas.
-    albedo *= mix(1.0, 0.72, wGrass * (1.0 - smoothstep(u_grassRadius * 0.5, u_grassRadius, camDist)));
+    // Falhas de terra no meio da grama (as folhas também somem ali).
+    float patches = grassBare(xz) * 0.85 * wGrass;
+    // terra escura de gramado (só o claro e escuro da foto da terra)
+    vec3 soilTex = texColorG(4, p / DIRT_SCALE, dxz / DIRT_SCALE, dyz / DIRT_SCALE);
+    vec3 soil = vec3(0.1, 0.075, 0.048) * clamp(dot(soilTex, vec3(0.333)) / max(dot(u_texAvg[4], vec3(0.333)), 0.02), 0.6, 1.4);
+    albedo = mix(albedo, soil, patches);
+    // Debaixo das folhas o chão é palha e sombra: mais escuro e pardo.
+    float under = wGrass * (1.0 - patches) * (1.0 - smoothstep(u_grassRadius * 0.7, u_grassRadius, camDist));
+    // (menos onde só há o anel de folhas espaçado, para não fazer uma faixa escura)
+    albedo *= mix(vec3(1.0), vec3(0.55, 0.5, 0.42), under * mix(0.85, 0.4, smoothstep(u_grassNear * 0.6, u_grassNear, camDist)));
     // Fundo das frestas mais escuro.
     albedo *= mix(1.0, cavity(ex.r), reliefFade);
 
@@ -567,8 +622,8 @@ void main() {
     float ripple = sin(dot(xz, vec2(0.83, 0.55)) * 3.1 + n2 * 6.0) * 0.5 + 0.5;
     vec3 sand = vec3(0.86, 0.77, 0.6) * (0.88 + 0.12 * n2 + 0.06 * (ripple - 0.5) * detailFade);
     vec3 dirt = vec3(0.42, 0.32, 0.22) * (0.85 + 0.25 * n2);
-    vec3 grass = mix(vec3(0.19, 0.33, 0.1), vec3(0.33, 0.42, 0.15), smoothstep(0.35, 0.65, n1)) * (0.82 + 0.3 * n2) * (0.92 + 0.16 * n3 * detailFade);
-    grass = mix(grass, dirt, smoothstep(0.62, 0.75, fbm(xz * 0.08 + 3.0)) * 0.6);
+    vec3 grass = grassFieldColor(xz) * (0.92 + 0.16 * n3 * detailFade);
+    grass = mix(grass, dirt * 0.6, grassBare(xz) * 0.85);
     vec3 rock = mix(vec3(0.36, 0.34, 0.31), vec3(0.5, 0.47, 0.42), n2) * (0.85 + 0.3 * n3 * detailFade);
     vec3 paving = mix(vec3(0.47, 0.45, 0.41), cobble(xz, mortar), detailFade);
     albedo = sand * wSand + grass * wGrass + rock * wRock + dirt * wDirt + paving * wPave;
@@ -614,6 +669,42 @@ void main() {
 
 // ---------------------------------------------------------------- casas, farol, barcos e plantas
 
+// Folhas desenhadas por código num cartão da copa: duas grades de 5x5
+// células, deslocadas meia célula, com uma folha pontuda em cada célula
+// (posição e ângulo sorteados). 1 dentro de uma folha, 0 fora (o resto do
+// cartão é recortado). Só duas contas por pixel; perto da borda do
+// cartão há menos folhas, para não aparecer a quina do quadrado.
+const LEAF_MASK = `
+float leafMask(vec2 uv, float seed) {
+  for (int g = 0; g < 2; g++) {
+    vec2 q = uv * 5.0 + float(g) * 0.5;
+    vec2 cell = floor(q);
+    vec2 h = hash22(cell + seed * 1.37 + float(g) * 17.0);
+    // menos folhas perto da borda: o cartão fica redondo e irregular, sem quina
+    float rc = length((cell + 0.5 - float(g) * 0.5) / 5.0 - 0.5);
+    if (hash12(cell + seed * 3.1 + float(g)) > 1.0 - smoothstep(0.22, 0.5, rc)) continue;
+    vec2 f = q - cell - 0.5 - (h - 0.5) * 0.3;
+    float a = hash12(cell * 1.7 + seed + float(g) * 5.0) * 6.2831853;
+    vec2 r = vec2(cos(a) * f.x + sin(a) * f.y, -sin(a) * f.x + cos(a) * f.y);
+    float t = r.y / 0.42;
+    float w = 0.2 * sqrt(max(1.0 - t * t, 0.0)) * (1.0 - 0.35 * t);
+    if (abs(t) < 1.0 && abs(r.x) < w) return 1.0;
+  }
+  return 0.0;
+}
+`;
+
+// Sombra da vila: só a profundidade, mas os cartões de folhas recortam as folhas.
+export const PROPS_DEPTH_FS = `${HEADER}
+${NOISE}
+${LEAF_MASK}
+in vec4 v_extra;
+flat in int v_mat;
+void main() {
+  if (v_mat == 13 && leafMask(v_extra.yz, v_extra.w) < 0.5) discard;
+}
+`;
+
 export const PROPS_VS = `${HEADER}
 ${ENV_UNIFORMS}
 ${NOISE}
@@ -646,6 +737,11 @@ void main() {
     float sway = sin(u_time * (1.3 + gust * 0.6) + phase) * 0.5 + 0.5;
     p.xz += wind * t * t * gust * (0.6 + 0.8 * sway);
     p.y += sin(u_time * 3.1 + phase * 2.0 + t * 4.0) * 0.12 * t * gust;
+  } else if (mat == 13) {
+    // Cartões de folhas: a copa toda balança devagar e cada cartão treme.
+    float phase = p.x * 0.03 + p.z * 0.02;
+    p.xz += wind * 0.05 * gust * (0.6 + 0.4 * sin(u_time * 1.1 + phase));
+    p += n * sin(u_time * (2.5 + gust) + a_extra.w) * 0.04 * gust;
   } else if (mat == 11) {
     // Copas das árvores balançam um pouco, mais em cima.
     float phase = a_extra.w + p.x * 0.03;
@@ -683,6 +779,7 @@ ${NOISE}
 ${SHADOW}
 ${MATERIAL_TEXTURES}
 ${CLOUDS}
+${LEAF_MASK}
 in vec3 v_world;
 in vec3 v_normal;
 in vec3 v_color;
@@ -711,6 +808,8 @@ void main() {
   float rough = -1.0;
   float pomFade = 1.0 - smoothstep(u_pomDist * 0.5, u_pomDist, camDist);
   vec3 Ngeo = N;
+  // Luz que embrulha o lado de trás (folhagem: luz que passa entre as folhas).
+  float wrapLight = 0.0;
 
   if (v_mat == 1) {
     // Parede rebocada, com janelas, portas, venezianas e barrado.
@@ -870,6 +969,20 @@ void main() {
     albedo *= 0.7 + 0.55 * clumps;
     ao = 0.65 + 0.35 * clamp(uv.y * 0.5 + 0.5, 0.0, 1.0);
     N = normalize(N + (vec3(vnoise(v_world.xz * 1.7), vnoise(v_world.zy * 1.7), vnoise(v_world.xy * 1.7)) - 0.5) * 0.8);
+  } else if (v_mat == 13) {
+    // Cartão de folhas: só as folhas ficam, o resto é recortado. A normal
+    // vem da copa inteira (iluminação macia de "bola de folhas").
+    if (leafMask(uv, seed) < 0.5) discard;
+    // Copa: a luz passa entre as folhas e se espalha, então o lado da
+    // sombra recebe bem mais luz do céu e do sol filtrado que uma parede.
+    translucency = 0.5;
+    wrapLight = 0.9;
+    ao = 1.5;
+    emissive = albedo * u_sunColor * 0.1 * cloudShadow(v_world);
+    albedo *= 0.85 + 0.3 * hash12(vec2(seed, 7.7));
+    albedo = mix(albedo, albedo * vec3(1.3, 1.25, 0.8), hash12(vec2(seed, 2.3)) * 0.35);
+    specAmount = 0.1;
+    gloss = 24.0;
   } else if (v_mat == 12) {
     // Vela de pano: dois lados e deixa passar um pouco de luz.
     twoSided = true;
@@ -889,7 +1002,7 @@ void main() {
   gloss = mix(gloss, max(gloss, 60.0), wet);
 
   float shadow = sunShadow(v_world, Ngeo) * cloudShadow(v_world) * pomShadow;
-  float ndl = max(dot(N, u_sunDir), 0.0);
+  float ndl = max((dot(N, u_sunDir) + wrapLight) / (1.0 + wrapLight), 0.0);
   vec3 col = albedo * (u_sunColor * ndl * shadow * mix(1.0, occl, 0.35) + u_ambient * (0.6 + 0.4 * N.y) * ao * occl);
   if (rough >= 0.0) {
     // Foto com mapa de rugosidade: brilho físico (GGX).
@@ -1060,20 +1173,25 @@ void main() {
 // Tufos de grama em volta da câmera. Não há dados por tufo: o número da
 // instância (gl_InstanceID) vira uma célula de uma grade presa ao mundo, e a
 // textura de uso do solo (canal b) diz quanta grama cresce ali.
+
+// Folhas de grama de verdade perto da câmera, em dois anéis: um denso e
+// fininho logo em volta (u_inner = 0) e outro mais espaçado até mais longe,
+// que começa onde o primeiro acaba. Cada instância é um tufo; as folhas se
+// espalham pela célula toda para o gramado ficar uniforme, sem moitas.
 export const GRASS_VS = `${HEADER}
 ${ENV_UNIFORMS}
 ${NOISE}
 ${SHORE}
+${GRASS_FIELD}
 // a_position: x lado da folha (-1 a 1), y altura relativa (0 a 1), z qual folha do tufo
 in vec3 a_position;
 uniform mat4 u_viewProj;
 uniform sampler2D u_groundMask;
-uniform highp sampler2DArray u_matColor;
 uniform int u_gridN;
 uniform float u_spacing;
-uniform float u_radius;
-uniform int u_texBits;
-uniform vec3 u_texAvg[11];
+uniform float u_radius;     // até onde vai este anel
+uniform float u_inner;      // onde ele começa
+uniform float u_bladeWidth; // meia largura da folha na base (m)
 out vec3 v_world;
 out vec3 v_normal;
 out vec3 v_color;
@@ -1084,44 +1202,47 @@ void main() {
   int iz = gl_InstanceID / n;
   int ix = gl_InstanceID - iz * n;
   vec2 cell = floor(u_cameraPos.xz / u_spacing) + vec2(float(ix - n / 2), float(iz - n / 2));
-  vec2 base = (cell + hash22(cell)) * u_spacing;
+  vec2 base = (cell + 0.5) * u_spacing;
   float camD = distance(base, u_cameraPos.xz);
   vec4 ter = terrainSample(base);
-  float density = texture(u_groundMask, base / u_terrainExtent + 0.5).b;
-  // Longe da câmera as folhas encolhem até sumir no chão (que tem a mesma cor).
-  float fade = 1.0 - smoothstep(u_radius * 0.5, u_radius, camD);
+  float density = texture(u_groundMask, base / u_terrainExtent + 0.5).b * (1.0 - grassBare(base));
+  // Some aos poucos nas bordas do anel (as folhas afundam no chão, que tem a mesma cor).
+  float grow = (1.0 - smoothstep(u_radius * 0.7, u_radius, camD))
+             * (u_inner > 0.0 ? smoothstep(u_inner * 0.55, u_inner, camD) : 1.0);
   v_world = vec3(0.0);
   v_normal = vec3(0.0, 1.0, 0.0);
   v_color = vec3(0.0);
   v_t = 0.0;
-  if (hash12(cell + 5.1) > density * 1.15 || fade <= 0.0 || ter.r < 0.4) {
-    // tufo sem grama: todos os vértices fora da tela
+  float k = a_position.z;
+  vec2 bseed = cell + k * 7.31;
+  if (hash12(bseed + 5.1) > density * 1.1 || grow <= 0.0 || ter.r < 0.4) {
+    // folha sem grama: todos os vértices fora da tela
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
   }
-  float k = a_position.z;
-  vec2 bseed = cell + k * 7.31;
-  // Cada folha nasce perto do centro do tufo e se abre para fora.
-  float around = (k + hash12(bseed + 0.7) * 0.8) * 2.3999632;
-  vec2 out2 = vec2(cos(around), sin(around));
-  vec2 root = base + out2 * (0.015 + 0.05 * hash12(bseed + 3.3)) * u_spacing / 0.3;
-  float ang = around + (hash12(bseed + 4.4) - 0.5) * 1.2;
+  vec2 root = (cell + hash22(bseed + 0.7)) * u_spacing;
+  ter = terrainSample(root);
+  float ang = hash12(bseed + 4.4) * 6.2831853;
   vec2 side = vec2(cos(ang), sin(ang));      // largura da folha
-  vec2 face = vec2(-side.y, side.x);         // para onde a folha olha
-  if (dot(face, out2) < 0.0) face = -face;   // e se curva para fora do tufo
-  float tall = 0.14 + 0.26 * hash12(bseed + 9.1) * hash12(cell + 1.3);
-  float height = tall * (0.6 + 0.4 * density) * smoothstep(0.0, 0.5, fade);
+  vec2 face = vec2(-side.y, side.x);         // para onde a folha olha e se curva
+  if (hash12(bseed + 2.9) < 0.5) face = -face;
+  // Manchas de grama mais alta e mais baixa, e cada folha do seu tamanho.
+  float tallMacro = 0.6 + 0.8 * grassMacro(root, 0.09);
+  float tall = (0.08 + 0.2 * hash12(bseed + 9.1)) * tallMacro;
+  float height = tall * (0.55 + 0.45 * density) * smoothstep(0.0, 1.0, grow);
   float y = a_position.y;
-  // Afina até a ponta; longe fica um pouco mais larga para não piscar.
-  float width = (0.007 + 0.006 * hash12(bseed + 2.1)) * (1.0 - y * y * 0.95) * (1.0 + camD * 0.035);
+  // Afina até a ponta. Longe, nunca menos que uns 0,7 pixel (senão pisca).
+  float taper = 1.0 - pow(y, 1.6) * 0.95;
+  float width = max(u_bladeWidth * (0.7 + 0.6 * hash12(bseed + 2.1)), camD * 0.0006) * taper;
   // Folha curva (arco que cresce com a altura) e vento: rajadas que passam
   // pelo campo e um tremor de cada folha.
-  float curl = (0.25 + 0.5 * hash12(bseed + 1.7)) * height;
-  float gustWave = sin(dot(base, u_windDir) * 0.15 - u_time * (1.3 + u_windSpeed * 0.1)) * 0.5 + 0.5;
+  float curl = (0.15 + 0.6 * hash12(bseed + 1.7)) * height;
+  float gustWave = sin(dot(root, u_windDir) * 0.15 - u_time * (1.3 + u_windSpeed * 0.1)) * 0.5 + 0.5;
   float flutter = sin(u_time * (3.0 + hash12(bseed) * 3.0) + hash12(bseed) * 20.0) * 0.2;
   float wind = (0.12 + u_windSpeed * 0.02 + u_storm * 0.3) * (0.3 + gustWave + flutter);
-  vec2 bendDir = normalize(face * curl + u_windDir * wind * height + 1e-5);
-  float bendAmt = length(face * curl + u_windDir * wind * height);
+  vec2 bend = face * curl + u_windDir * wind * height;
+  float bendAmt = length(bend);
+  vec2 bendDir = bend / max(bendAmt, 1e-5);
   // Ponto ao longo de um arco: anda para o lado e desce conforme dobra.
   float theta = bendAmt / max(height, 0.01) * y * 1.2;
   vec2 dispXZ = bendDir * height * (1.0 - cos(theta)) / max(theta, 1e-3) * y;
@@ -1131,21 +1252,17 @@ void main() {
   v_world = p;
   // Normal arredondada (a folha é côncava) e inclinada com a curva.
   vec3 up = normalize(vec3(bendDir.x * sin(theta), cos(theta), bendDir.y * sin(theta)));
-  vec3 fn = vec3(face.x, 0.0, face.y);
-  fn = normalize(fn - up * dot(fn, up));
-  v_normal = normalize(fn + vec3(side.x, 0.0, side.y) * a_position.x * 0.45 + up * 0.25);
-  // Cor tirada da própria textura do chão neste ponto, para a folha
-  // combinar com a grama em volta e sumir nela de longe.
-  vec3 groundCol = vec3(0.16, 0.27, 0.07);
-  if ((u_texBits & 1) != 0) {
-    groundCol = textureLod(u_matColor, vec3(base / 2.5, 0.0), 3.0).rgb * (0.86 + 0.28 * fbm(base * 0.03));
-  }
+  vec3 fn = vec3(bendDir.x, 0.0, bendDir.y);
+  fn = normalize(fn - up * dot(fn, up) + 1e-4);
+  v_normal = normalize(fn + vec3(side.x, 0.0, side.y) * a_position.x * 0.5 + up * 0.2);
+  // Cor: a do gramado neste ponto, escura na raiz e clara na ponta, com
+  // cada folha um pouco diferente e algumas secas.
+  vec3 field = grassFieldColor(root);
   float tone = hash12(bseed + 8.8);
-  vec3 tip = groundCol * mix(vec3(1.05, 1.1, 0.9), vec3(1.35, 1.3, 0.85), tone);
-  // Algumas folhas secas, amareladas.
-  tip = mix(tip, vec3(0.42, 0.38, 0.17), step(0.92, hash12(bseed + 6.6)) * 0.7);
-  vec3 rootCol = groundCol * vec3(0.35, 0.42, 0.3);
-  v_color = mix(rootCol, tip, smoothstep(0.0, 0.85, y)) * (0.9 + 0.2 * hash12(cell + 8.8));
+  vec3 tip = field * mix(vec3(1.2, 1.25, 1.05), vec3(1.6, 1.5, 1.0), tone);
+  tip = mix(tip, vec3(0.2, 0.17, 0.07), step(0.94, hash12(bseed + 6.6)) * 0.8);
+  vec3 rootCol = field * vec3(0.45, 0.5, 0.38);
+  v_color = mix(rootCol, tip, smoothstep(0.0, 0.7, y)) * (0.9 + 0.2 * hash12(bseed + 3.8));
   v_t = y;
   gl_Position = u_viewProj * vec4(p, 1.0);
 }
@@ -1166,18 +1283,20 @@ void main() {
   vec3 V = normalize(u_cameraPos - v_world);
   vec3 N = normalize(v_normal);
   if (dot(N, V) < 0.0) N = -N;
-  // Mistura com "para cima" para o campo não ficar escuro de lado.
-  vec3 Nl = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.35));
+  // A luz de um gramado vem quase toda "de cima": a normal da folha puxa
+  // para o alto, e a luz embrulha um pouco o lado de trás (folha fina).
+  vec3 Nl = normalize(mix(N, vec3(0.0, 1.0, 0.0), 0.55));
   float shadow = sunShadow(v_world, vec3(0.0, 1.0, 0.0)) * cloudShadow(v_world);
-  float ndl = max(dot(Nl, u_sunDir), 0.0);
-  // Folhas de baixo ficam na sombra das de cima.
-  float ao = mix(0.25, 1.0, smoothstep(0.0, 0.8, v_t));
-  // Contra o sol a luz atravessa a folha (fica verde-amarelada e clara).
-  float back = pow(max(dot(-V, u_sunDir), 0.0), 4.0) * 0.9 + max(dot(-N, u_sunDir), 0.0) * 0.35;
+  float wrap = clamp((dot(Nl, u_sunDir) + 0.35) / 1.35, 0.0, 1.0);
+  // Perto do chão as folhas ficam na sombra das outras.
+  float ao = mix(0.3, 1.0, pow(v_t, 0.6));
+  // Contra o sol a luz atravessa a folha (verde-amarelada e clara).
+  float trans = (max(dot(-N, u_sunDir), 0.0) * 0.45 + pow(max(dot(-V, u_sunDir), 0.0), 3.0) * 0.5) * v_t;
   vec3 albedo = v_color * (1.0 - u_rain * 0.25);
-  vec3 col = albedo * (u_sunColor * (ndl * ao + back * v_t * vec3(1.0, 1.05, 0.7)) * shadow + u_ambient * ao * (0.6 + 0.4 * Nl.y));
+  vec3 col = albedo * (u_sunColor * (wrap * ao + trans * vec3(0.95, 1.0, 0.6)) * shadow
+                       + u_ambient * ao * (0.6 + 0.4 * Nl.y));
   vec3 H = normalize(V + u_sunDir);
-  col += u_sunColor * pow(max(dot(N, H), 0.0), 60.0) * (0.06 + u_rain * 0.35) * shadow * v_t;
+  col += u_sunColor * pow(max(dot(N, H), 0.0), 40.0) * (0.05 + u_rain * 0.3) * shadow * v_t;
   col += albedo * lighthouseLight(v_world, Nl);
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));
@@ -1341,6 +1460,135 @@ void main() {
   vec3 H = normalize(V + u_sunDir);
   vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.6 + 0.4 * N.y));
   col += u_sunColor * pow(max(dot(N, H), 0.0), 24.0) * spec * shadow * ndl;
+  col += albedo * lighthouseLight(v_world, N);
+  col = applyFog(col, v_world);
+  o_color = vec4(col, length(u_cameraPos - v_world));
+}
+`;
+
+// ------------------------------------------------------------ personagens KayKit
+// Malha com ossos (skinning): cada vértice segue até 4 ossos. As matrizes dos
+// ossos de cada quadro de animação vêm prontas numa textura (ver
+// tools/build_characters.py): 3 texels por osso, uma linha por quadro.
+// Por instância: a_instance = (x, y, z, direção), a_instance2 = (tipo, fase, a, b)
+// com tipo 0 andando, 1 pescador em pé, 2 sentado no barco.
+export const CHAR_VS = `${HEADER}
+${ENV_UNIFORMS}
+${NOISE}
+${SHORE}
+${OCEAN_SAMPLERS}
+in vec3 a_position;
+in vec4 a_normal;
+in vec2 a_uv;
+in vec4 a_joints;
+in vec4 a_weights;
+in vec4 a_instance;
+in vec4 a_instance2;
+uniform mat4 u_viewProj;
+uniform highp sampler2D u_animTex;
+uniform vec4 u_clips[7];  // início, quadros, velocidade a pé (m/s), 0
+uniform float u_fps;
+uniform float u_walkRate;
+out vec3 v_world;
+out vec3 v_normal;
+out vec2 v_uv;
+out float v_rod;
+
+mat4 bone(int j, int f) {
+  vec4 r0 = texelFetch(u_animTex, ivec2(j * 3, f), 0);
+  vec4 r1 = texelFetch(u_animTex, ivec2(j * 3 + 1, f), 0);
+  vec4 r2 = texelFetch(u_animTex, ivec2(j * 3 + 2, f), 0);
+  return mat4(vec4(r0.x, r1.x, r2.x, 0.0), vec4(r0.y, r1.y, r2.y, 0.0),
+              vec4(r0.z, r1.z, r2.z, 0.0), vec4(r0.w, r1.w, r2.w, 1.0));
+}
+mat4 skinAt(ivec4 j, vec4 w, int f) {
+  return bone(j.x, f) * w.x + bone(j.y, f) * w.y + bone(j.z, f) * w.z + bone(j.w, f) * w.w;
+}
+vec3 rotY(vec3 v, float a) {
+  float c = cos(a);
+  float s = sin(a);
+  return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
+}
+
+void main() {
+  float type = a_instance2.x;
+  float ph = a_instance2.y;
+  float seed = fract(ph * 7.13 + a_instance.x * 0.013 + a_instance.z * 0.007);
+  vec3 base = a_instance.xyz;
+  float heading = a_instance.w;
+  int clip = 0;
+  float rate = 1.0;
+  if (type < 0.5) {
+    // Andando de um lado para o outro, no passo da animação (o pé não escorrega).
+    clip = 2 + int(seed * 2.99);
+    rate = u_walkRate;
+    float speed = u_clips[clip].z * rate;
+    float L = a_instance2.z;
+    float cyc = fract(u_time * speed / (2.0 * L) + ph);
+    float s = cyc < 0.5 ? cyc * 2.0 * L : (2.0 - cyc * 2.0) * L;
+    base.xz += vec2(sin(heading), cos(heading)) * s;
+    if (cyc >= 0.5) heading += 3.14159265;
+    base.y = terrainSample(base.xz).r;
+  } else if (type < 1.5) {
+    // Pescador em pé: parado, respirando, com a vara.
+    clip = seed < 0.6 ? 0 : 1;
+  } else {
+    // Sentado no barco: sobe e desce com a água no centro do barco.
+    clip = 6;
+    vec2 c = a_instance2.zw;
+    float h0 = seaHeight(c);
+    float hx = seaHeight(c + vec2(1.5, 0.0));
+    float hz = seaHeight(c + vec2(0.0, 1.5));
+    vec2 g = vec2(hx - h0, hz - h0) / 1.5;
+    base.y += h0 + dot(base.xz - c, g);
+  }
+  vec4 cl = u_clips[clip];
+  float fr = fract(u_time * rate * u_fps / cl.y + ph) * cl.y;
+  float fi = floor(fr);
+  int f0 = int(cl.x + fi);
+  int f1 = int(cl.x + mod(fi + 1.0, cl.y));
+  ivec4 j = ivec4(a_joints + 0.5);
+  mat4 M = skinAt(j, a_weights, f0) * (1.0 - (fr - fi)) + skinAt(j, a_weights, f1) * (fr - fi);
+  vec3 p = (M * vec4(a_position, 1.0)).xyz;
+  vec3 n = mat3(M) * a_normal.xyz;
+  v_rod = a_uv.x < 0.25 ? 1.0 : 0.0;
+  // Só os pescadores levam a vara.
+  if (v_rod > 0.5 && type < 0.5) p = vec3(0.0);
+  p *= 0.94 + 0.12 * fract(seed * 13.7);
+  v_world = base + rotY(p, heading);
+  v_normal = rotY(n, heading);
+  v_uv = a_uv * 3.0 - 1.0;
+  gl_Position = u_viewProj * vec4(v_world, 1.0);
+}
+`;
+
+export const CHAR_FS = `${HEADER}
+${ENV_UNIFORMS}
+${NOISE}
+${SHADOW}
+${CLOUDS}
+uniform highp sampler2DArray u_charTex;
+uniform int u_model;
+in vec3 v_world;
+in vec3 v_normal;
+in vec2 v_uv;
+in float v_rod;
+out vec4 o_color;
+${SKY}
+
+void main() {
+  vec3 N = normalize(v_normal);
+  vec3 V = normalize(u_cameraPos - v_world);
+  vec3 albedo = texture(u_charTex, vec3(v_uv, float(u_model))).rgb;
+  if (v_rod > 0.5) albedo = vec3(0.16, 0.1, 0.05);
+  albedo *= 1.0 - u_rain * 0.2;
+  float shadow = sunShadow(v_world, N) * cloudShadow(v_world);
+  float ndl = max(dot(N, u_sunDir), 0.0);
+  // Contorno claro contra o céu, para os bonecos se destacarem de longe.
+  float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.25;
+  vec3 H = normalize(V + u_sunDir);
+  vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.65 + 0.35 * N.y) + u_ambient * rim);
+  col += u_sunColor * pow(max(dot(N, H), 0.0), 32.0) * (0.06 + u_rain * 0.3) * shadow * ndl;
   col += albedo * lighthouseLight(v_world, N);
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));

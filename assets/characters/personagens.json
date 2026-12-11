@@ -1,0 +1,161 @@
+{
+ "gerado_por": "tools/build_characters.py",
+ "joints": [
+  "root",
+  "hips",
+  "spine",
+  "chest",
+  "upperarm.l",
+  "lowerarm.l",
+  "wrist.l",
+  "hand.l",
+  "handslot.l",
+  "head",
+  "upperarm.r",
+  "lowerarm.r",
+  "wrist.r",
+  "hand.r",
+  "handslot.r",
+  "upperleg.l",
+  "lowerleg.l",
+  "foot.l",
+  "toes.l",
+  "upperleg.r",
+  "lowerleg.r",
+  "foot.r",
+  "toes.r"
+ ],
+ "scale": 0.78,
+ "fps": 30,
+ "clips": {
+  "Parado": {
+   "start": 0,
+   "frames": 32,
+   "duration": 1.0667,
+   "loop": true,
+   "speed": 0.0
+  },
+  "Parado2": {
+   "start": 32,
+   "frames": 64,
+   "duration": 2.1333,
+   "loop": true,
+   "speed": 0.0
+  },
+  "Andando": {
+   "start": 96,
+   "frames": 32,
+   "duration": 1.0667,
+   "loop": true,
+   "speed": 0.588
+  },
+  "Andando2": {
+   "start": 128,
+   "frames": 32,
+   "duration": 1.0667,
+   "loop": true,
+   "speed": 0.672
+  },
+  "Andando3": {
+   "start": 160,
+   "frames": 48,
+   "duration": 1.6,
+   "loop": true,
+   "speed": 0.385
+  },
+  "Mexendo": {
+   "start": 208,
+   "frames": 39,
+   "duration": 1.3,
+   "loop": true,
+   "speed": 0.0
+  },
+  "Sentado": {
+   "start": 247,
+   "frames": 32,
+   "duration": 1.0667,
+   "loop": true,
+   "speed": 0.0
+  }
+ },
+ "models": [
+  {
+   "name": "Barbarian",
+   "vertices": 6062,
+   "indices": 21405,
+   "position": 0,
+   "normal": 72744,
+   "uv": 96992,
+   "joints": 121240,
+   "weights": 145488,
+   "index": 169736,
+   "height": 1.87
+  },
+  {
+   "name": "Knight",
+   "vertices": 5340,
+   "indices": 17436,
+   "position": 212548,
+   "normal": 276628,
+   "uv": 297988,
+   "joints": 319348,
+   "weights": 340708,
+   "index": 362068,
+   "height": 1.984
+  },
+  {
+   "name": "Mage",
+   "vertices": 5433,
+   "indices": 20040,
+   "position": 396940,
+   "normal": 462136,
+   "uv": 483868,
+   "joints": 505600,
+   "weights": 527332,
+   "index": 549064,
+   "height": 2.069
+  },
+  {
+   "name": "Ranger",
+   "vertices": 7746,
+   "indices": 26736,
+   "position": 589144,
+   "normal": 682096,
+   "uv": 713080,
+   "joints": 744064,
+   "weights": 775048,
+   "index": 806032,
+   "height": 1.773
+  },
+  {
+   "name": "Rogue",
+   "vertices": 6434,
+   "indices": 22722,
+   "position": 859504,
+   "normal": 936712,
+   "uv": 962448,
+   "joints": 988184,
+   "weights": 1013920,
+   "index": 1039656,
+   "height": 1.699
+  },
+  {
+   "name": "Rogue_Hooded",
+   "vertices": 5921,
+   "indices": 21591,
+   "position": 1085100,
+   "normal": 1156152,
+   "uv": 1179836,
+   "joints": 1203520,
+   "weights": 1227204,
+   "index": 1250888,
+   "height": 1.693
+  }
+ ],
+ "textureSize": 512,
+ "animation": {
+  "offset": 1294072,
+  "frames": 279,
+  "joints": 23
+ }
+}

@@ -726,54 +726,66 @@ function addPalm(b, x, y, z, rand) {
   b.setTransform();
 }
 
-// Árvore da mata: tronco curto e copa feita de algumas "bolhas" irregulares.
-const ICO = (() => {
-  const t = (1 + Math.sqrt(5)) / 2;
-  let v = [[-1, t, 0], [1, t, 0], [-1, -t, 0], [1, -t, 0], [0, -1, t], [0, 1, t], [0, -1, -t], [0, 1, -t],
-    [t, 0, -1], [t, 0, 1], [-t, 0, -1], [-t, 0, 1]].map(norm);
-  let f = [[0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2],
-    [10, 7, 6], [7, 1, 8], [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11],
-    [6, 2, 10], [8, 6, 7], [9, 8, 1]];
-  // uma subdivisão
-  const cache = new Map();
-  const mid = (a, c) => {
-    const key = a < c ? `${a}_${c}` : `${c}_${a}`;
-    if (!cache.has(key)) {
-      v.push(norm([(v[a][0] + v[c][0]) / 2, (v[a][1] + v[c][1]) / 2, (v[a][2] + v[c][2]) / 2]));
-      cache.set(key, v.length - 1);
-    }
-    return cache.get(key);
-  };
-  const nf = [];
-  for (const [a, c, d] of f) {
-    const ab = mid(a, c), bc = mid(c, d), ca = mid(d, a);
-    nf.push([a, ab, ca], [c, bc, ab], [d, ca, bc], [ab, bc, ca]);
-  }
-  f = nf;
-  return { v, f };
-})();
-
+// Árvore: tronco que se abre em galhos, cada galho com um cacho de folhas.
+// As folhas são cartões (quadrados) espalhados nos cachos; o shader desenha
+// várias folhas em cada um e recorta o resto, e a normal de cada cartão
+// aponta para fora da copa inteira, para a copa ter luz e sombra macias
+// como uma bola de folhas. A cor já leva a sombra de dentro da copa.
 function addTree(b, x, y, z, rand) {
-  const h = 3 + rand() * 4;
+  const h = 2.2 + rand() * 2.0; // altura do tronco até a copa
   b.setTransform(x, y, z, rand() * 6.28);
   b.aux = rand() * 6.28;
-  b.color = [0.3, 0.24, 0.18];
-  b.frustum(0, 0, -0.5, h, 0.35, 0.22, 6, MAT.BARK);
-  const blobs = 2 + Math.floor(rand() * 2);
-  const base = [0.12 + rand() * 0.08, 0.26 + rand() * 0.12, 0.08 + rand() * 0.05];
-  for (let k = 0; k < blobs; k++) {
-    const r = 2.4 + rand() * 2.2;
-    const cx = (rand() - 0.5) * 3;
-    const cz = (rand() - 0.5) * 3;
-    const cy = h + r * 0.55 + rand() * 1.5;
-    const shade = 0.8 + rand() * 0.35;
-    b.color = [base[0] * shade, base[1] * shade, base[2] * shade];
-    const jitter = ICO.v.map(() => 0.85 + rand() * 0.3);
-    for (const [i0, i1, i2] of ICO.f) {
-      const P = (i) => [cx + ICO.v[i][0] * r * jitter[i], cy + ICO.v[i][1] * r * 0.85 * jitter[i], cz + ICO.v[i][2] * r * jitter[i]];
-      b.tri(P(i0), P(i1), P(i2), ICO.v[i0], ICO.v[i1], ICO.v[i2], MAT.CANOPY,
-        [0, ICO.v[i0][1]], [0, ICO.v[i1][1]], [0, ICO.v[i2][1]]);
+  b.color = [0.25, 0.2, 0.15];
+  b.frustum(0, 0, -0.5, h * 0.75, 0.26, 0.16, 7, MAT.BARK);
+  // Cor da árvore: verde natural, umas mais escuras, outras mais amareladas.
+  const hue = rand();
+  const base = [0.05 + 0.03 * hue, 0.095 + 0.03 * rand(), 0.03 + 0.012 * rand()];
+  const crownR = 2.2 + rand() * 1.6;
+  const crown = [0, h + crownR * 0.55, 0];
+  const clusters = 4 + Math.floor(rand() * 3);
+  const centers = [];
+  for (let k = 0; k < clusters; k++) {
+    const a = (k / clusters) * Math.PI * 2 + rand() * 0.8;
+    const out = k === 0 ? 0 : crownR * (0.45 + rand() * 0.25);
+    const c = [Math.cos(a) * out, crown[1] + (k === 0 ? crownR * 0.35 : (rand() - 0.35) * crownR * 0.6), Math.sin(a) * out];
+    centers.push([c, crownR * (0.55 + rand() * 0.2)]);
+    // Galho do tronco até o cacho.
+    const from = [0, h * (0.55 + rand() * 0.2), 0];
+    b.color = [0.25, 0.2, 0.15];
+    b.beam(from, [c[0] * 0.8, c[1] - 0.3, c[2] * 0.8], 0.12, 5, MAT.BARK, 0.04);
+  }
+  for (const [c, r] of centers) {
+    const cards = Math.round(16 + r * 13);
+    for (let i = 0; i < cards; i++) {
+      // Ponto no cacho, mais perto da superfície que do centro.
+      let d = [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1];
+      const len = Math.hypot(d[0], d[1], d[2]) || 1;
+      d = d.map((v) => v / len);
+      const t = 0.35 + 0.65 * Math.pow(rand(), 0.45);
+      const p = [c[0] + d[0] * r * t, c[1] + d[1] * r * t * 0.8, c[2] + d[2] * r * t];
+      // Normal da copa inteira (bola achatada) neste ponto.
+      const o = [p[0] - crown[0], (p[1] - crown[1]) * 1.3, p[2] - crown[2]];
+      const ol = Math.hypot(o[0], o[1], o[2]) || 1;
+      const nrm = [o[0] / ol, o[1] / ol, o[2] / ol];
+      // Mais escuro por dentro e por baixo da copa.
+      const inner = Math.min(1, ol / (crownR * 1.3));
+      const shade = (0.45 + 0.55 * inner) * (0.8 + 0.25 * (nrm[1] * 0.5 + 0.5)) * (0.85 + rand() * 0.3);
+      b.color = [base[0] * shade, base[1] * shade, base[2] * shade];
+      // Cartão com orientação qualquer.
+      const size = 0.8 + rand() * 0.45;
+      const ax = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
+      let ay = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
+      const dt = ax[0] * ay[0] + ax[1] * ay[1] + ax[2] * ay[2];
+      ay = norm([ay[0] - ax[0] * dt, ay[1] - ax[1] * dt, ay[2] - ax[2] * dt]);
+      const q = (u, v) => [p[0] + (ax[0] * (u - 0.5) + ay[0] * (v - 0.5)) * size,
+        p[1] + (ax[1] * (u - 0.5) + ay[1] * (v - 0.5)) * size,
+        p[2] + (ax[2] * (u - 0.5) + ay[2] * (v - 0.5)) * size];
+      b.aux = rand() * 100;
+      b.tri(q(0, 0), q(1, 0), q(1, 1), nrm, nrm, nrm, MAT.LEAVES, [0, 0], [1, 0], [1, 1]);
+      b.tri(q(0, 0), q(1, 1), q(0, 1), nrm, nrm, nrm, MAT.LEAVES, [0, 0], [1, 1], [0, 1]);
     }
   }
+  b.aux = 0;
   b.setTransform();
 }
+

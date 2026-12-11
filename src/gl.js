@@ -58,6 +58,9 @@ export class Program {
     gl.bindAttribLocation(program, 3, 'a_color');
     gl.bindAttribLocation(program, 4, 'a_instance');
     gl.bindAttribLocation(program, 5, 'a_instance2');
+    gl.bindAttribLocation(program, 6, 'a_uv');
+    gl.bindAttribLocation(program, 7, 'a_joints');
+    gl.bindAttribLocation(program, 8, 'a_weights');
     gl.linkProgram(program);
     if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
       const log = gl.getProgramInfoLog(program);

@@ -17,6 +17,7 @@ export const MAT = {
   HULL: 10, // casco de barco, balança na água
   CANOPY: 11, // copa de árvore
   SAIL: 12, // vela de pano: tremula; u, v guardam o centro do barco, w a folga
+  LEAVES: 13, // cartão de folhas da copa: o shader desenha as folhas e recorta o resto
 };
 
 export class Builder {
@@ -318,10 +319,10 @@ export function beamGeometry(length = 900, radius = 70, seg = 24) {
   return { positions: new Float32Array(p), normals: new Float32Array(n), extras };
 }
 
-// Um tufo de grama: seis folhas com quatro segmentos cada e uma ponta.
+// Um tufo de grama: sete folhas com três segmentos cada e uma ponta.
 // Posição: x = lado da folha (-1 a 1), y = altura relativa (0 a 1),
 // z = qual folha. O shader da grama dá forma, tamanho e vento.
-export function grassTuftGeometry(blades = 6, segments = 4) {
+export function grassTuftGeometry(blades = 7, segments = 3) {
   const pos = [];
   const idx = [];
   for (let k = 0; k < blades; k++) {

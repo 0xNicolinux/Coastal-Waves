@@ -9,6 +9,7 @@ import { generateIsland, packTerrain } from './island.js';
 import { beamGeometry, grassTuftGeometry } from './geometry.js';
 import { buildProps, personGeometry } from './village.js';
 import { MaterialTextures } from './textures.js';
+import { Characters } from './characters.js';
 import { createCloudNoiseTexture } from './noise3d.js';
 import { OrbitCamera } from './camera.js';
 import { OceanAudio } from './audio.js';
@@ -17,24 +18,29 @@ import { clamp, lerp, smoothstep, vec3, mat4, rng } from './math.js';
 import * as S from './shaders/scene.js';
 
 // clouds: largura da imagem das nuvens, passos do raio e passos até o sol.
-// rays: passos dos raios de sol (0 desliga). grass: tufos por lado da grade e
-// distância entre tufos (metros). tex: tamanho das texturas dos materiais.
+// rays: passos dos raios de sol (0 desliga). grass: dois anéis de folhas de
+// grama em volta da câmera, o de perto denso e fino, o de longe espaçado
+// (n tufos por lado, s metros entre tufos, w meia largura da folha).
+// people: quantas pessoas no máximo. tex: tamanho das texturas dos materiais.
 // pom: passos do relevo com parallax (0 desliga) e até quantos metros usa.
 const QUALITY = {
   baixa: {
     fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000,
-    clouds: { width: 240, steps: 18, light: 2 }, rays: 0, grass: { n: 80, spacing: 0.4 }, tex: 512,
-    pom: { steps: 0, dist: 0 },
+    clouds: { width: 240, steps: 18, light: 2 }, rays: 0, tex: 512,
+    grass: { near: { n: 56, s: 0.14, w: 0.004 }, far: { n: 64, s: 0.5, w: 0.009 } },
+    pom: { steps: 0, dist: 0 }, people: 18,
   },
   media: {
     fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000,
-    clouds: { width: 440, steps: 32, light: 4 }, rays: 16, grass: { n: 160, spacing: 0.3 }, tex: 1024,
-    pom: { steps: 12, dist: 30 },
+    clouds: { width: 440, steps: 32, light: 4 }, rays: 16, tex: 1024,
+    grass: { near: { n: 110, s: 0.11, w: 0.0032 }, far: { n: 130, s: 0.34, w: 0.007 } },
+    pom: { steps: 12, dist: 30 }, people: Infinity,
   },
   alta: {
     fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000,
-    clouds: { width: 640, steps: 48, light: 5 }, rays: 24, grass: { n: 220, spacing: 0.26 }, tex: 1024,
-    pom: { steps: 24, dist: 45 },
+    clouds: { width: 640, steps: 48, light: 5 }, rays: 24, tex: 1024,
+    grass: { near: { n: 150, s: 0.09, w: 0.003 }, far: { n: 180, s: 0.28, w: 0.006 } },
+    pom: { steps: 24, dist: 45 }, people: Infinity,
   },
 };
 const MAX_RAIN = 20000;
@@ -102,7 +108,7 @@ function main() {
     terrain: new Program(gl, S.TERRAIN_VS, S.TERRAIN_FS, 'ilha'),
     props: new Program(gl, S.PROPS_VS, S.PROPS_FS, 'vila'),
     terrainShadow: new Program(gl, S.TERRAIN_VS, S.DEPTH_FS, 'sombra da ilha'),
-    propsShadow: new Program(gl, S.PROPS_VS, S.DEPTH_FS, 'sombra da vila'),
+    propsShadow: new Program(gl, S.PROPS_VS, S.PROPS_DEPTH_FS, 'sombra da vila'),
     beam: new Program(gl, S.BEAM_VS, S.BEAM_FS, 'facho'),
     glow: new Program(gl, S.GLOW_VS, S.GLOW_FS, 'brilho'),
     rain: new Program(gl, S.RAIN_VS, S.RAIN_FS, 'chuva'),
@@ -111,6 +117,8 @@ function main() {
     grass: new Program(gl, S.GRASS_VS, S.GRASS_FS, 'grama'),
     people: new Program(gl, S.PEOPLE_VS, S.PEOPLE_FS, 'pessoas'),
     peopleShadow: new Program(gl, S.PEOPLE_VS, S.DEPTH_FS, 'sombra das pessoas'),
+    chars: new Program(gl, S.CHAR_VS, S.CHAR_FS, 'personagens'),
+    charsShadow: new Program(gl, S.CHAR_VS, S.DEPTH_FS, 'sombra dos personagens'),
   };
 
   // Texturas dos materiais (geradas por código ou lidas do navegador) e o
@@ -122,6 +130,12 @@ function main() {
   const fullscreen = createFullscreenTriangle(gl);
   const propsMesh = new Mesh(gl, props.geometry);
   const grassMesh = new Mesh(gl, { ...grassTuftGeometry(), instanceCount: 1 });
+  // Personagens KayKit no lugar das pessoas feitas por código. Até carregarem
+  // (ou se não carregarem), as pessoas simples continuam aparecendo.
+  const characters = new Characters(gl, props.people);
+  characters.load()
+    .then((n) => console.info(`Personagens: ${n} modelos carregados.`))
+    .catch((err) => console.warn('Personagens: ficam as pessoas simples.', err));
   const peopleMesh = (() => {
     const instances = props.people;
     instances.size = 8;
@@ -154,6 +168,7 @@ function main() {
   let quality = null;
   function applyQuality(name) {
     quality = QUALITY[name];
+    characters.setLimit(quality.people);
     ocean = new OceanFFT(gl, caps, { size: quality.fft, cascades: defaultCascades() });
     ocean.choppy = settings.choppy;
     ocean.setWeather(weatherParams());
@@ -210,7 +225,7 @@ function main() {
     const sunStrength = 2.6 * smoothstep(-0.03, 0.12, sy) * (1 - storm * 0.85);
     const sunColor = vec3.scale(warm, sunStrength);
 
-    const dayAmb = [0.24, 0.3, 0.4];
+    const dayAmb = [0.34, 0.42, 0.54];
     const nightAmb = [0.012, 0.018, 0.035];
     const ambient = [0, 1, 2].map((i) => lerp(nightAmb[i], dayAmb[i], day) * (1 - storm * 0.35));
     const twilight = smoothstep(-0.25, 0, sy) * (1 - smoothstep(0, 0.3, sy));
@@ -358,8 +373,13 @@ function main() {
         terrainMesh.draw();
         progs.propsShadow.use().set(shadowCommon);
         propsMesh.draw();
-        progs.peopleShadow.use().set(shadowCommon);
-        peopleMesh.draw();
+        if (characters.ready) {
+          progs.charsShadow.use().set({ ...shadowCommon, ...characters.uniforms() });
+          characters.draw(progs.charsShadow);
+        } else {
+          progs.peopleShadow.use().set(shadowCommon);
+          peopleMesh.draw();
+        }
         gl.disable(gl.POLYGON_OFFSET_FILL);
       }
     }
@@ -378,7 +398,8 @@ function main() {
       ...materials.uniforms(),
       u_pomSteps: quality.pom.steps,
       u_pomDist: quality.pom.dist,
-      u_grassRadius: (quality.grass.n * quality.grass.spacing) / 2,
+      u_grassRadius: (quality.grass.far.n * quality.grass.far.s) / 2,
+      u_grassNear: (quality.grass.near.n * quality.grass.near.s) / 2,
     };
 
     // ---------------------------------------------------------- nuvens volumétricas
@@ -417,14 +438,21 @@ function main() {
     terrainMesh.draw();
     progs.props.use().set({ ...common, ...oceanTextures });
     propsMesh.draw();
-    progs.people.use().set({ ...common, ...oceanTextures });
-    peopleMesh.draw();
-    if (quality.grass.n > 0) {
-      const n = quality.grass.n;
+    if (characters.ready) {
+      progs.chars.use().set({ ...common, ...oceanTextures, ...characters.uniforms() });
+      characters.draw(progs.chars);
+    } else {
+      progs.people.use().set({ ...common, ...oceanTextures });
+      peopleMesh.draw();
+    }
+    // Grama: anel de perto (denso e fino) e anel de longe (começa onde o outro acaba).
+    const { near, far } = quality.grass;
+    const nearR = (near.n * near.s) / 2;
+    for (const [ring, inner] of [[near, 0], [far, nearR]]) {
       progs.grass.use().set({
-        ...common, u_gridN: n, u_spacing: quality.grass.spacing, u_radius: (n * quality.grass.spacing) / 2,
+        ...common, u_gridN: ring.n, u_spacing: ring.s, u_radius: (ring.n * ring.s) / 2, u_inner: inner, u_bladeWidth: ring.w,
       });
-      grassMesh.draw(n * n);
+      grassMesh.draw(ring.n * ring.n);
     }
 
     // O mar precisa enxergar o que já foi desenhado (fundo, reflexos).

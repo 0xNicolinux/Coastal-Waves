@@ -22,10 +22,13 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
 - **Barcos de pesca e jangadas**: cascos com curvatura de verdade, bancos, motor de
   popa, redes, boias e cabine nos maiores; jangadas de troncos com vela triangular
   que enche e tremula com o vento. Todos boiam e balançam com as ondas.
-- **Gente**: pescadores com vara no cais, pescadores sentados nos barcos e nas
+- **Gente**: personagens 3D do pacote KayKit Adventurers (CC0), animados na placa
+  de vídeo: pescadores com vara no cais, pescadores sentados nos barcos e nas
   jangadas, e moradores andando pela orla, pela praça e pela praia.
 - **Vegetação**: coqueiros com folhas que balançam com o vento e deixam a luz passar,
-  árvores com copas cheias e milhares de tufos de grama que ondulam com as rajadas.
+  árvores com tronco, galhos e copa de folhas recortadas, e um gramado de folhas
+  finas de verdade em volta da câmera (densas perto, mais espaçadas longe) que
+  ondulam com as rajadas.
 - **Farol** listrado com casa do faroleiro e facho de luz girando, que ilumina o mar,
   a chuva e a ilha à noite e na tempestade.
 - **Céu** com sol, pôr do sol, lua e estrelas; tempestade com relâmpagos.
@@ -60,12 +63,16 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
   balançam com o vento, pegam a cor da textura do chão e somem nela de longe.
 - **Oclusão de contato** no chão perto das casas e **FXAA** contra serrilhado.
 
-### Por que não há modelos 3D baixados
+### Modelos e texturas
 
-Os modelos e texturas são gerados pelo próprio código, então o projeto não depende
-de arquivos de terceiros e continua leve. As texturas podem ser trocadas por fotos
-de licença livre (CC0) pela pasta `assets/textures/`. Para trocar as casas por
-modelos prontos, dá para carregar arquivos glTF no lugar da geometria de `src/village.js`.
+A ilha, a vila, os barcos e as árvores são gerados pelo próprio código. As fotos dos
+materiais ficam em `assets/textures/` e os personagens em `assets/characters/`
+(veja o README de cada pasta).
+
+### Créditos
+
+- Personagens: [KayKit Adventurers 2.0](https://kaylousberg.com) por Kay Lousberg,
+  licença CC0 (`assets/characters/KayKit_Adventurers_2.0_FREE/License.txt`).
 
 ## Como abrir
 
@@ -104,6 +111,8 @@ e qualidade gráfica.
 | `src/village.js` | Vila, igreja, cais, barcos, coqueiros, árvores e o mapa de ruas |
 | `src/geometry.js` | Peças de construção (caixas, telhados, cilindros), o farol, o facho e a grama |
 | `src/textures.js` | Gera as texturas dos materiais, guarda no navegador e lê fotos opcionais |
+| `src/characters.js` | Carrega e desenha os personagens KayKit (animação na placa de vídeo) |
+| `tools/build_characters.py` | Converte o pacote KayKit nos arquivos `assets/characters/personagens.*` |
 | `src/noise3d.js` | Ruído 3D das nuvens |
 | `src/camera.js` | Câmera com mouse, toque e teclado |
 | `src/audio.js` | Som com Web Audio |
@@ -115,4 +124,4 @@ e qualidade gráfica.
 
 Navegador com WebGL2 e suporte a desenhar em texturas de ponto flutuante
 (Chrome, Edge, Firefox e Safari recentes). No celular, a qualidade começa em "Baixa" (sem reflexos na tela nem raios de sol,
-nuvens mais simples, menos grama e texturas menores). Em "Alta" tudo fica mais nítido.
+nuvens mais simples, menos grama, menos gente e texturas menores). Em "Alta" tudo fica mais nítido.
