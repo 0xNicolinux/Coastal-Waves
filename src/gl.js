@@ -211,6 +211,14 @@ export class Mesh {
     gl.bindVertexArray(null);
   }
 
+  // Desenha só algumas faixas [início, quantidade] de uma malha simples.
+  drawRanges(ranges) {
+    const gl = this.gl;
+    gl.bindVertexArray(this.vao);
+    for (const [first, count] of ranges) gl.drawArrays(this.mode, first, count);
+    gl.bindVertexArray(null);
+  }
+
   // instances: quantas instâncias desenhar (padrão: todas, ou nenhuma se a malha não for instanciada).
   draw(instances = this.instanceCount) {
     const gl = this.gl;

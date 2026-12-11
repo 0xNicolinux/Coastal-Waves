@@ -14,6 +14,7 @@ import { Characters } from './characters.js';
 import { Town } from './npc.js';
 import { createCloudNoiseTexture } from './noise3d.js';
 import { OrbitCamera } from './camera.js';
+import { chunkGeometry, visibleRanges } from './culling.js';
 import { OceanAudio } from './audio.js';
 import { PostProcess } from './post.js';
 import { clamp, lerp, smoothstep, vec3, mat4, rng } from './math.js';
@@ -156,7 +157,17 @@ function main() {
   const cloudNoise = createCloudNoiseTexture(gl, 64);
 
   const fullscreen = createFullscreenTriangle(gl);
-  const propsMesh = new Mesh(gl, props.geometry);
+  // Barcos em rota (casco 10 ou vela 12 com rota em w) andam no shader.
+  const propsChunks = (() => {
+    const ex = props.geometry.extras;
+    return chunkGeometry(props.geometry, (v) => {
+      const mat = Math.round(ex[v * 4]);
+      return (mat === 10 || mat === 12) && ex[v * 4 + 3] >= 9.999;
+    });
+  })();
+  const propsMesh = new Mesh(gl, propsChunks.geometry);
+  const propsRanges = [];
+  const drawProps = (viewProj) => propsMesh.drawRanges(visibleRanges(propsChunks.chunks, viewProj, propsRanges));
   const grassMesh = new Mesh(gl, { ...grassTuftGeometry(), instanceCount: 1 });
   // Personagens KayKit no lugar das pessoas feitas por código. Até carregarem
   // (ou se não carregarem), as pessoas simples continuam aparecendo.
@@ -494,7 +505,7 @@ function main() {
     progs.terrainShadow.use().set({ ...shadowCommon, u_meshSize: TERRAIN_MESH_SIZE });
     terrainMesh.draw();
     progs.propsShadow.use().set(shadowCommon);
-    propsMesh.draw();
+    drawProps(viewProj);
     if (characters.ready) {
       progs.charsShadow.use().set({ ...shadowCommon, ...characters.uniforms() });
       characters.draw(progs.charsShadow);
@@ -688,7 +699,7 @@ function main() {
     progs.terrain.use().set({ ...common, u_meshSize: TERRAIN_MESH_SIZE });
     terrainMesh.draw();
     progs.props.use().set({ ...common, ...oceanTextures });
-    propsMesh.draw();
+    drawProps(camera.viewProj);
     if (characters.ready) {
       progs.chars.use().set({ ...common, ...oceanTextures, ...characters.uniforms() });
       characters.draw(progs.chars);
