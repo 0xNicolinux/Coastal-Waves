@@ -69,6 +69,7 @@ const settings = {
   timeFlow: false,
   lens: true,     // reflexos e aberração da lente
   sharpen: true,  // nitidez extra no passe final
+  dynamicRes: true, // baixa a resolução sozinho quando o quadro pesa
   quality: matchMedia('(pointer: coarse)').matches ? 'baixa' : 'media',
 };
 
@@ -267,8 +268,64 @@ function main() {
 
   const audio = new OceanAudio();
 
+  // Resolução dinâmica: mede quanto a placa de vídeo leva por quadro
+  // (quando o navegador deixa) ou o tempo entre quadros, e muda a escala
+  // da imagem em passos de 10% para ficar perto de 60 fps.
+  const drs = {
+    scale: 1, min: 0.6, cool: 2, gpuMs: 0, sinceUp: 99, upWait: 2.5, cpuMs: 16.7, queries: [], active: null,
+    timer: gl.getExtension('EXT_disjoint_timer_query_webgl2'),
+  };
+  function drsBegin() {
+    if (!drs.timer || drs.active || drs.queries.length > 3) return;
+    drs.active = gl.createQuery();
+    gl.beginQuery(drs.timer.TIME_ELAPSED_EXT, drs.active);
+  }
+  function drsEnd() {
+    if (!drs.active) return;
+    gl.endQuery(drs.timer.TIME_ELAPSED_EXT);
+    drs.queries.push(drs.active);
+    drs.active = null;
+  }
+  function drsUpdate(dt) {
+    if (drs.timer) {
+      const disjoint = gl.getParameter(drs.timer.GPU_DISJOINT_EXT);
+      while (drs.queries.length) {
+        const q = drs.queries[0];
+        if (!gl.getQueryParameter(q, gl.QUERY_RESULT_AVAILABLE)) break;
+        const ms = gl.getQueryParameter(q, gl.QUERY_RESULT) / 1e6;
+        if (!disjoint && ms > 0) drs.gpuMs = drs.gpuMs ? lerp(drs.gpuMs, ms, 0.12) : ms;
+        gl.deleteQuery(q);
+        drs.queries.shift();
+      }
+    }
+    drs.cpuMs = lerp(drs.cpuMs, dt * 1000, 0.06);
+    drs.cool -= dt;
+    drs.sinceUp += dt;
+    const before = drs.scale;
+    if (!settings.dynamicRes) {
+      drs.scale = 1;
+    } else if (drs.cool <= 0) {
+      const gpu = drs.gpuMs > 0;
+      const cost = gpu ? drs.gpuMs : drs.cpuMs;
+      const tooSlow = gpu ? 13.5 : 19;
+      const roomy = gpu ? 9.5 : 17.3;
+      if (drs.upWait < (gpu ? 2.5 : 6)) drs.upWait = gpu ? 2.5 : 6;
+      if (cost > tooSlow && drs.scale > drs.min) {
+        drs.scale = Math.max(drs.min, Math.round((drs.scale - 0.1) * 10) / 10);
+        drs.cool = 1.5;
+        // Subiu e logo pesou de novo: espera mais antes de tentar subir.
+        drs.upWait = drs.sinceUp < 8 ? Math.min(drs.upWait * 2, 60) : Math.max(drs.upWait * 0.75, gpu ? 2.5 : 6);
+      } else if (cost < roomy && drs.scale < 1) {
+        drs.scale = Math.min(1, Math.round((drs.scale + 0.1) * 10) / 10);
+        drs.cool = drs.upWait;
+        drs.sinceUp = 0;
+      }
+    }
+    if (drs.scale !== before) drs.gpuMs = 0;
+  }
+
   function resize() {
-    const dpr = Math.min(window.devicePixelRatio || 1, quality ? quality.dpr : 1);
+    const dpr = Math.min(window.devicePixelRatio || 1, quality ? quality.dpr : 1) * drs.scale;
     const w = Math.max(1, Math.floor(canvas.clientWidth * dpr));
     const h = Math.max(1, Math.floor(canvas.clientHeight * dpr));
     if (canvas.width !== w || canvas.height !== h) {
@@ -479,8 +536,9 @@ function main() {
     time += dt;
     fpsAcc += dt;
     fpsFrames++;
+    drsUpdate(dt);
     if (fpsAcc > 0.5) {
-      ui.setFps(Math.round(fpsFrames / fpsAcc));
+      ui.setFps(Math.round(fpsFrames / fpsAcc), drs.scale);
       fpsAcc = 0;
       fpsFrames = 0;
     }
@@ -490,6 +548,7 @@ function main() {
     }
 
     resize();
+    drsBegin();
     camera.update(dt);
     ocean.update(dt);
     const env = environment(dt);
@@ -760,6 +819,7 @@ function main() {
       fxaa: true,
       raysStrength: raysOn ? 1.0 : 0.0,
     });
+    drsEnd();
     if (shotWanted) {
       // Foto: lida logo depois de desenhar, antes do navegador limpar a tela.
       shotWanted = false;
@@ -842,7 +902,7 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView, onShot }) {
   bindRange('waveScale', 'waveScale', (v) => `${v.toFixed(1)}×`);
   bindRange('choppy', 'choppy', (v) => v.toFixed(1), onChoppy);
 
-  for (const key of ['lens', 'sharpen']) {
+  for (const key of ['lens', 'sharpen', 'dynamicRes']) {
     const box = $(key);
     box.checked = settings[key];
     box.addEventListener('change', () => { settings[key] = box.checked; saveSettings(); });
@@ -927,7 +987,11 @@ function setupUI({ onWeather, onQuality, onChoppy, onSound, onView, onShot }) {
 
   const fps = $('fps');
   return {
-    setFps: (v) => { fps.textContent = `${v} fps`; updateClock(); },
+    setFps: (v, scale = 1) => {
+      fps.textContent = scale < 1 ? `${v} fps · ${Math.round(scale * 100)}%` : `${v} fps`;
+      fps.title = scale < 1 ? 'Resolução reduzida para manter o jogo fluido' : '';
+      updateClock();
+    },
     syncHour: () => { syncHour(); updateClock(); },
   };
 }
