@@ -414,6 +414,7 @@ function main() {
     const common = {
       ...env,
       u_routes: props.routes,
+      u_routeBoats: props.routeBoats,
       u_time: time,
       u_cameraPos: camera.eye,
       u_viewProj: camera.viewProj,

@@ -804,6 +804,7 @@ export function buildProps(island, seed = 5) {
     const R = routes[route - 1];
     const first = b.e.length;
     const jang = addJangada(b, { x: R.x, z: R.z, ang: R.ang, len: 5.2 + rand() * 1.3 }, SAILS[i % SAILS.length]);
+    R.len = jang.len;
     tagRoute(first, route);
     jangadeiro(jang, route);
   }
@@ -814,6 +815,8 @@ export function buildProps(island, seed = 5) {
       const R = routes[route - 1];
       const first = b.e.length;
       const boat = addBoat(b, { x: R.x, z: R.z, ang: R.ang, len: 6.5 }, HULL_COLORS[1]);
+      R.len = boat.len;
+      R.motor = 1;
       tagRoute(first, route);
       const along = -0.32 * boat.len;
       people.push([boat.x - Math.sin(boat.ang) * along, boat.seatY, boat.z + Math.cos(boat.ang) * along,
@@ -1334,6 +1337,11 @@ export function buildProps(island, seed = 5) {
     routes: new Float32Array(Array.from({ length: 16 }, (_, i) => {
       const R = routes[i >> 2];
       return R ? [R.cx, R.cz, R.w, R.heel][i & 3] : 0;
+    })),
+    // Para a esteira na água: onde cada barco começa, comprimento e se é a motor.
+    routeBoats: new Float32Array(Array.from({ length: 16 }, (_, i) => {
+      const R = routes[i >> 2];
+      return R ? [R.x, R.z, R.len || 0, R.motor || 0][i & 3] : 0;
     })),
     chimneys: new Float32Array(chimneys.flat()),
     villageCenter: at(BAY_ANGLE, 40),

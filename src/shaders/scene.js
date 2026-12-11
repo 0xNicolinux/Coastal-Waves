@@ -234,11 +234,99 @@ uniform sampler2D u_scene;      // cena sem o mar: cor (rgb) e distância (a)
 uniform vec2 u_resolution;
 uniform mat4 u_viewProj;
 uniform float u_ssrSteps;
+uniform vec4 u_routes[4];     // centro (x, z), velocidade angular, adernamento
+uniform vec4 u_routeBoats[4]; // onde o barco começa (x, z), comprimento, a motor
 in vec3 v_world;
 in vec2 v_rest;
 in float v_shoreFoam;
 out vec4 o_color;
 ${SKY}
+
+// Esteira dos barcos que velejam: o "V" de Kelvin (19,5° para cada lado), as
+// ondas transversais dentro dele e a trilha de espuma logo atrás do casco.
+// As rotas são círculos, então tudo é medido ao longo do arco (atrás = arco
+// percorrido, lado = distância ao círculo), e a esteira acompanha a curva.
+// Devolve (espuma, inclinação x, inclinação z).
+vec3 boatWakes(vec2 p) {
+  vec3 acc = vec3(0.0);
+  for (int i = 0; i < 4; i++) {
+    vec4 R = u_routes[i];
+    vec4 B = u_routeBoats[i];
+    if (B.z <= 0.0 || abs(R.z) < 1e-5) continue;
+    vec2 d0 = B.xy - R.xy;
+    float rad = length(d0);
+    vec2 q = p - R.xy;
+    float rr = length(q);
+    float lat = rr - rad;
+    if (abs(lat) > 70.0) continue;
+    float dir = sign(R.z);
+    float a0 = atan(d0.y, d0.x) + R.z * u_time;
+    float dA = atan(q.y, q.x) - a0;
+    dA = mod(dA + 3.14159265, 6.2831853) - 3.14159265;
+    float s = -dA * dir * rad + B.z * 0.5; // metros desde a proa, para trás
+    if (s < 0.0 || s > 160.0) continue;
+    float speed = abs(R.z) * rad;
+    float motor = B.w;
+    float life = exp(-s / mix(38.0, 75.0, motor));
+    float strength = clamp(speed / 4.0, 0.35, 1.2);
+    float al = abs(lat);
+    float sl = lat < 0.0 ? -1.0 : 1.0;
+
+    // braços do V
+    float armX = s * 0.354 + B.z * 0.1;
+    float width = 0.5 + s * 0.045;
+    float off = (al - armX) / width;
+    float arm = exp(-off * off);
+    float dArm = arm * (-2.0 * off / width) * sl;
+    float ph = al * 2.3 - s * 1.3;
+    float A = 0.1 * life * strength;
+    float dhLat = A * (dArm * cos(ph) - arm * sin(ph) * 2.3 * sl);
+    float dhS = A * arm * sin(ph) * 1.3;
+
+    // ondas transversais (comprimento 2·pi·v²/g) dentro do V
+    float k = 9.81 / max(speed * speed, 1.0);
+    float inside = smoothstep(armX + width, armX - width * 2.0, al) * smoothstep(0.0, 4.0, s);
+    float Bt = 0.05 * life * strength;
+    dhS += -Bt * inside * k * sin(k * s);
+
+    // trilha de espuma: a água remexida pelo casco (e pela hélice)
+    float tw = B.z * 0.18 + 0.3 + s * mix(0.03, 0.05, motor);
+    float trail = exp(-pow(lat / tw, 2.0)) * smoothstep(0.0, B.z * 0.6, s);
+    float churn = 0.55 + 0.45 * vnoise(vec2(s * 0.7, lat * 1.3) + float(i) * 7.0);
+    float foam = trail * life * mix(0.55, 1.1, motor) * churn
+               + arm * life * 0.55 * strength * (0.5 + 0.5 * cos(ph))
+               + exp(-pow(s / (B.z * 0.25 + 0.5), 2.0)) * exp(-pow(lat / (B.z * 0.2), 2.0)) * 0.8 * strength; // espuma da proa
+
+    vec2 nr = q / max(rr, 1e-3);
+    vec2 back = -dir * vec2(-nr.y, nr.x); // sentido em que s cresce
+    acc.x += foam;
+    acc.yz += nr * dhLat + back * dhS;
+  }
+  return acc;
+}
+
+// Espuma rendada: células de Voronoi; nas bordas a espuma fica, no meio abre
+// buraco. Quanto mais espuma, mais as bordas engrossam e fecham os buracos.
+float foamCells(vec2 p) {
+  vec2 c = floor(p);
+  vec2 f = fract(p);
+  float f1 = 8.0;
+  float f2 = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 o = vec2(float(i), float(j));
+      vec2 r = o + hash22(c + o) - f;
+      float d = dot(r, r);
+      if (d < f1) {
+        f2 = f1;
+        f1 = d;
+      } else if (d < f2) {
+        f2 = d;
+      }
+    }
+  }
+  return sqrt(f2) - sqrt(f1);
+}
 
 // Gotas de chuva caindo na água: anéis que se abrem e somem.
 vec2 rainRipples(vec2 p, float t) {
@@ -327,6 +415,10 @@ void main() {
   float hz = shoreWave(xz + vec2(0.0, e), u_time).y;
   slope += vec2(hx - hc, hz - hc) / e;
 
+  // Esteira dos barcos.
+  vec3 wake = camDist < 900.0 ? boatWakes(xz) : vec3(0.0);
+  slope += wake.yz;
+
   // Gotas de chuva por perto.
   if (u_rain > 0.01 && camDist < 90.0) {
     slope += rainRipples(xz, u_time) * u_rain * (1.0 - smoothstep(40.0, 90.0, camDist));
@@ -342,9 +434,21 @@ void main() {
                 + texture(u_disp2, xz / u_lengths.z).w * 0.4 * fade2;
   foamFFT *= open * smoothstep(0.0, 0.6, u_waveScale);
   float foamTex = fbm(xz * 0.35 + vec2(u_time * 0.05, 0.0)) * 0.7 + fbm(xz * 1.7 - u_time * 0.08) * 0.3;
-  float foam = clamp(foamFFT * 1.4, 0.0, 1.0);
-  foam = max(foam, v_shoreFoam);
-  foam = smoothstep(0.35, 0.75, foam * (0.6 + foamTex * 0.8));
+  // Espuma de contato: onde a água encosta em pilar, casco, pedra ou areia.
+  float behind0 = texture(u_scene, gl_FragCoord.xy / u_resolution).a;
+  float gap = max(behind0 - camDist, 0.0);
+  float contact = (1.0 - smoothstep(0.0, 1.1, gap)) * (1.0 - smoothstep(120.0, 260.0, camDist))
+                * (0.45 + 0.55 * vnoise(xz * 2.2 + vec2(u_time * 0.6, -u_time * 0.4)));
+  float raw = max(max(clamp(foamFFT * 1.4, 0.0, 1.0), v_shoreFoam), max(wake.x, contact * 0.9));
+  float coverage = smoothstep(0.25, 0.85, raw * (0.6 + foamTex * 0.8));
+  float foam = coverage;
+  if (coverage > 0.003 && camDist < 260.0) {
+    vec2 drift = vec2(u_time * 0.07, u_time * 0.04);
+    float cells = min(foamCells(xz * 0.9 + drift), foamCells(xz * 2.3 - drift * 1.7 + 5.3) * 0.8);
+    float lace = 1.0 - smoothstep(coverage * 0.5, coverage * 0.5 + 0.09, cells);
+    float laced = clamp(lace * smoothstep(0.0, 0.35, coverage) + coverage * coverage * 0.35, 0.0, 1.0);
+    foam = mix(laced, coverage, smoothstep(70.0, 260.0, camDist));
+  }
 
   float shadow = sunShadow(v_world, vec3(0.0, 1.0, 0.0)) * cloudShadow(v_world);
   vec3 lightAmount = u_sunColor * max(u_sunDir.y, 0.0) * (0.35 + 0.65 * shadow) + u_ambient;
@@ -374,6 +478,8 @@ void main() {
   float sss = pow(max(dot(V, -u_sunDir), 0.0), 4.0) * (0.5 + waveHeight * 0.35)
             * pow(max(dot(N, -u_sunDir * vec3(1.0, 0.0, 1.0) + vec3(0.0, 0.25, 0.0)), 0.0), 2.0);
   water += vec3(0.03, 0.22, 0.2) * (sss * u_sunColor * shadow + 0.1 * lightAmount * waveHeight);
+  // Bolhas logo abaixo da espuma deixam a água mais clara e esverdeada.
+  water += vec3(0.05, 0.16, 0.14) * lightAmount * coverage * 0.6;
 
   // ---------------------------------------------------------- reflexo
   float NdV = max(dot(N, V), 0.0);
