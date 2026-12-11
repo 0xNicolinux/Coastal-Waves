@@ -109,24 +109,74 @@ vec3 skyBase(vec3 dir, float sunDisk, float clouds) {
   vec3 col = skyGradient(d);
   float night = 1.0 - smoothstep(-0.2, 0.05, u_sunDir.y);
 
-  // Estrelas
+  // Céu noturno: Via Láctea e estrelas de brilhos e cores diferentes.
   if (night > 0.0 && dir.y > 0.0) {
-    vec3 sp = floor(dir * 420.0);
+    float clear = night * (1.0 - clouds) * smoothstep(0.0, 0.25, dir.y);
+    // Via Láctea: uma faixa num grande círculo inclinado, com nuvens de poeira escura.
+    vec3 gal = normalize(vec3(0.42, 0.55, 0.72));
+    float band = exp(-pow(dot(dir, gal) / 0.2, 2.0));
+    vec2 gp = vec2(atan(dir.z, dir.x) * 3.0, dot(dir, gal) * 9.0);
+    float dust = smoothstep(0.38, 0.72, fbm(gp * 1.7 + 3.0));
+    float glow = band * (0.55 + 0.45 * fbm(gp * 0.9)) * (1.0 - dust * 0.75);
+    col += vec3(0.11, 0.1, 0.13) * glow * clear * 0.35;
+    // estrelas: muitas fracas, poucas fortes; na faixa há mais
+    vec3 sp = floor(dir * 520.0);
     float s = hash13(sp);
-    float twinkle = 0.6 + 0.4 * sin(u_time * 3.0 + s * 80.0);
-    col += vec3(0.9, 0.95, 1.0) * step(0.9975, s) * twinkle * night * (1.0 - clouds) * 1.5 * smoothstep(0.0, 0.2, dir.y);
+    float s2 = hash13(sp + 17.0);
+    float limit = 0.9965 - band * 0.004;
+    float mag = smoothstep(limit, 1.0, s);
+    vec3 starCol = mix(vec3(1.0, 0.78, 0.6), vec3(0.75, 0.85, 1.0), s2);
+    // cintila mais perto do horizonte, onde a luz atravessa mais ar
+    float twinkle = 1.0 - (0.25 + 0.5 * (1.0 - dir.y)) * (0.5 + 0.5 * sin(u_time * (2.0 + 4.0 * s2) + s * 90.0));
+    col += starCol * pow(mag, 1.6) * twinkle * clear * 4.0;
   }
 
-  // Lua
+  // Lua: disco com fase (lado aceso voltado para o sol), mares escuros e borda
+  // mais apagada, mais o halo em volta.
   float md = dot(dir, u_moonDir);
-  float moon = smoothstep(0.99955, 0.9997, md);
-  col += vec3(0.9, 0.92, 1.0) * moon * 2.0 * night * (1.0 - clouds * 0.9);
+  if (md > 0.9994) {
+    vec3 right = normalize(cross(u_moonDir, vec3(0.0, 1.0, 0.0)));
+    vec3 upv = cross(right, u_moonDir);
+    vec2 lp = vec2(dot(dir, right), dot(dir, upv)) / 0.0285;
+    float r2 = dot(lp, lp);
+    if (r2 < 1.0) {
+      float z = sqrt(1.0 - r2);
+      vec3 n = right * lp.x + upv * lp.y - u_moonDir * z;
+      float lit = smoothstep(-0.05, 0.12, dot(n, u_sunDir));
+      float maria = 0.72 + 0.28 * smoothstep(0.35, 0.6, fbm(lp * 2.2 + 11.0));
+      float edge = smoothstep(1.0, 0.96, r2);
+      float limb = 0.75 + 0.25 * z;
+      vec3 moonCol = vec3(0.9, 0.92, 1.0) * maria * limb * (0.04 + 0.96 * lit) * 2.2;
+      col = mix(col, col + moonCol * night, edge * (1.0 - clouds * 0.9));
+    }
+  }
   col += vec3(0.25, 0.3, 0.45) * pow(max(md, 0.0), 200.0) * night * 0.6;
+  col += vec3(0.4, 0.42, 0.5) * pow(max(md, 0.0), 4000.0) * night * 0.5 * (1.0 - clouds * 0.6);
 
   // Sol
   float sd = dot(dir, u_sunDir);
   float sun = smoothstep(0.9996, 0.99985, sd) * sunDisk;
   col += u_sunColor * sun * 14.0 * (1.0 - clouds);
+
+  // Arco-íris: com chuva e o sol atrás de quem olha. O primário fica a 42° do
+  // ponto oposto ao sol (vermelho por fora); o secundário, a 51°, mais fraco e
+  // com as cores trocadas. Entre os dois o céu fica um pouco mais escuro.
+  if (u_rain > 0.05 && u_sunDir.y > -0.02 && dir.y > -0.05) {
+    float ang = degrees(acos(clamp(dot(dir, -u_sunDir), -1.0, 1.0)));
+    vec3 bow = vec3(0.0);
+    bow += vec3(1.0, 0.25, 0.1) * exp(-pow((ang - 42.2) / 0.6, 2.0));
+    bow += vec3(0.95, 0.75, 0.1) * exp(-pow((ang - 41.4) / 0.6, 2.0));
+    bow += vec3(0.2, 0.9, 0.25) * exp(-pow((ang - 40.7) / 0.6, 2.0));
+    bow += vec3(0.15, 0.35, 1.0) * exp(-pow((ang - 40.0) / 0.6, 2.0));
+    bow += vec3(0.45, 0.15, 0.8) * exp(-pow((ang - 39.4) / 0.6, 2.0)) * 0.7;
+    vec3 bow2 = vec3(1.0, 0.25, 0.1) * exp(-pow((ang - 50.4) / 0.9, 2.0))
+              + vec3(0.2, 0.9, 0.25) * exp(-pow((ang - 51.6) / 0.9, 2.0))
+              + vec3(0.15, 0.35, 1.0) * exp(-pow((ang - 52.8) / 0.9, 2.0));
+    float dark = smoothstep(41.0, 43.0, ang) * smoothstep(51.0, 49.0, ang);
+    float rainLit = smoothstep(0.05, 0.4, u_rain) * (1.0 - u_storm * 0.6) * (1.0 - clouds * 0.7);
+    vec3 sunLight = u_sunColor * smoothstep(-0.02, 0.08, u_sunDir.y);
+    col = col * (1.0 - dark * 0.18 * rainLit) + (bow + bow2 * 0.4) * sunLight * 0.3 * rainLit * smoothstep(-0.05, 0.05, dir.y);
+  }
 
   // Nuvens iluminadas pelo sol (ou pela lua à noite)
   if (clouds > 0.0) {
@@ -158,7 +208,7 @@ vec3 skyEnv(vec3 dir) {
 }
 
 vec3 fogColor(vec3 dir) {
-  vec3 fogCol = skyGradient(vec3(dir.x, 0.02, dir.z));
+  vec3 fogCol = skyGradient(vec3(dir.x, clamp(dir.y, 0.02, 1.0), dir.z));
   float lum = dot(fogCol, vec3(0.299, 0.587, 0.114));
   fogCol = mix(fogCol, vec3(lum) * vec3(0.75, 0.8, 0.88), u_storm * 0.7);
   // contra o sol baixo o horizonte fica muito claro: segura para a neblina não lavar a ilha
