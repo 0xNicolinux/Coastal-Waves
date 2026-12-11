@@ -83,6 +83,80 @@ void main() {
 }
 `;
 
+// Oclusão de ambiente na tela (SSAO): nas quinas, frestas, debaixo dos
+// beirais e no pé das paredes chega menos luz do céu. Lê a distância de cada
+// pixel (guardada no alfa da cena), refaz a posição no mundo e testa 8 pontos
+// num disco de 1 m em volta, girado por ruído por pixel. Meia resolução.
+const AO_FS = `${HEADER}
+uniform sampler2D u_depth;     // alfa: distância até a câmera
+uniform mat4 u_invViewProj;
+uniform vec3 u_cameraPos;
+uniform float u_projScale;     // pixels por metro a 1 m da câmera
+vec3 worldAt(ivec2 px, out float d) {
+  ivec2 sz = textureSize(u_depth, 0);
+  px = clamp(px, ivec2(0), sz - 1);
+  d = texelFetch(u_depth, px, 0).a;
+  vec2 ndc = (vec2(px) + 0.5) / vec2(sz) * 2.0 - 1.0;
+  vec4 h = u_invViewProj * vec4(ndc, 1.0, 1.0);
+  return u_cameraPos + normalize(h.xyz / h.w - u_cameraPos) * d;
+}
+void main() {
+  ivec2 sz = textureSize(u_depth, 0);
+  ivec2 px = ivec2(v_uv * vec2(sz));
+  float d;
+  vec3 P = worldAt(px, d);
+  if (d <= 0.0 || d > 220.0) { o_color = vec4(1.0, d, 0.0, 1.0); return; }
+  float dx, dy;
+  vec3 Px = worldAt(px + ivec2(2, 0), dx);
+  vec3 Py = worldAt(px + ivec2(0, 2), dy);
+  vec3 N = normalize(cross(Py - P, Px - P));
+  if (dot(N, u_cameraPos - P) < 0.0) N = -N;
+  const float R = 1.0;
+  float rpx = clamp(R * u_projScale / d, 3.0, 60.0);
+  float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float sum = 0.0;
+  for (int i = 0; i < 8; i++) {
+    float r = sqrt((float(i) + 0.5) / 8.0) * rpx;
+    float a = float(i) * 2.3999632 + rot;
+    float ds;
+    vec3 v = worldAt(px + ivec2(vec2(cos(a), sin(a)) * r), ds) - P;
+    float vv = dot(v, v);
+    sum += max(dot(v, N) - 0.004 * d, 0.0) / (vv + 0.02) * (1.0 - smoothstep(R * R, 4.0 * R * R, vv));
+  }
+  float ao = clamp(1.0 - 0.45 * R * sum / 8.0, 0.0, 1.0);
+  ao = mix(ao, 1.0, smoothstep(120.0, 220.0, d));
+  o_color = vec4(ao, d, 0.0, 1.0);
+}
+`;
+
+// Junta a oclusão (borrada respeitando as bordas de profundidade) e escurece
+// a cena multiplicando. Pixels muito claros (sol direto) escurecem menos.
+const AO_APPLY_FS = `${HEADER}
+uniform sampler2D u_ao;
+uniform sampler2D u_depth;
+void main() {
+  ivec2 fsz = textureSize(u_depth, 0);
+  ivec2 fpx = ivec2(v_uv * vec2(fsz));
+  vec4 c = texelFetch(u_depth, fpx, 0);
+  ivec2 asz = textureSize(u_ao, 0);
+  ivec2 apx = ivec2(v_uv * vec2(asz));
+  float tol = 0.05 * c.a + 0.2;
+  float sum = 0.0, wsum = 0.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 s = texelFetch(u_ao, clamp(apx + ivec2(i, j), ivec2(0), asz - 1), 0).rg;
+      float w = exp(-abs(s.y - c.a) / tol) * (i == 0 && j == 0 ? 2.0 : 1.0);
+      sum += s.x * w;
+      wsum += w;
+    }
+  }
+  float ao = wsum > 0.0 ? sum / wsum : 1.0;
+  float lum = dot(c.rgb, vec3(0.2126, 0.7152, 0.0722));
+  ao = mix(ao, 1.0, smoothstep(0.8, 3.0, lum) * 0.5);
+  o_color = vec4(vec3(ao), 1.0);
+}
+`;
+
 const COMPOSITE_FS = `${HEADER}
 uniform sampler2D u_scene;
 uniform sampler2D u_bloom;
@@ -226,6 +300,8 @@ export class PostProcess {
     this.composite = new Program(gl, VS, COMPOSITE_FS, 'pós.cor');
     this.fxaa = new Program(gl, VS, FXAA_FS, 'pós.fxaa');
     this.cloudResolve = new Program(gl, VS, CLOUD_RESOLVE_FS, 'pós.nuvens');
+    this.aoProg = new Program(gl, VS, AO_FS, 'pós.oclusão');
+    this.aoApply = new Program(gl, VS, AO_APPLY_FS, 'pós.oclusão.aplica');
     this.cloudIndex = 0;
     this.cloudHistoryValid = false;
     this.width = 0;
@@ -241,7 +317,7 @@ export class PostProcess {
     const gl = this.gl;
     if (this.targets) {
       const t = this.targets;
-      [t.hdr, t.copy, t.ldr, t.clouds, ...t.cloudHist, t.rays, ...t.bloom].forEach((rt) => rt.dispose());
+      [t.hdr, t.copy, t.ldr, t.clouds, ...t.cloudHist, t.rays, t.ao, ...t.bloom].forEach((rt) => rt.dispose());
     }
     this.width = width;
     this.height = height;
@@ -265,6 +341,7 @@ export class PostProcess {
       clouds: createRenderTarget(gl, cw, ch, hdrOpts),
       cloudHist: [createRenderTarget(gl, cw, ch, hdrOpts), createRenderTarget(gl, cw, ch, hdrOpts)],
       rays: createRenderTarget(gl, Math.max(1, width >> 1), Math.max(1, height >> 1), hdrOpts),
+      ao: createRenderTarget(gl, Math.max(1, width >> 1), Math.max(1, height >> 1), { ...hdrOpts, filter: gl.NEAREST }),
       bloom,
     };
     this.cloudHistoryValid = false;
@@ -327,6 +404,30 @@ export class PostProcess {
     gl.bindFramebuffer(gl.READ_FRAMEBUFFER, null);
     gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, hdr.fb);
+  }
+
+  // Oclusão de ambiente: chamar logo depois de copyScene (lê a cópia e
+  // escurece a cena original). projScale: pixels por metro a 1 m.
+  ambientOcclusion({ invViewProj, cameraPos, projScale }) {
+    const gl = this.gl;
+    const { hdr, copy, ao } = this.targets;
+    const depthOn = gl.isEnabled(gl.DEPTH_TEST);
+    const depthWrite = gl.getParameter(gl.DEPTH_WRITEMASK);
+    const blendOn = gl.isEnabled(gl.BLEND);
+    gl.disable(gl.DEPTH_TEST);
+    gl.depthMask(false);
+    gl.disable(gl.BLEND);
+    this.pass(ao, this.aoProg, {
+      u_depth: copy.color, u_invViewProj: invViewProj, u_cameraPos: cameraPos, u_projScale: projScale,
+    });
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.DST_COLOR, gl.ZERO);
+    gl.colorMask(true, true, true, false);
+    this.pass(hdr, this.aoApply, { u_ao: ao.color, u_depth: copy.color });
+    gl.colorMask(true, true, true, true);
+    if (!blendOn) gl.disable(gl.BLEND);
+    if (depthOn) gl.enable(gl.DEPTH_TEST);
+    gl.depthMask(depthWrite);
   }
 
   pass(target, program, uniforms) {

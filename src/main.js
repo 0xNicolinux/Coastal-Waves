@@ -25,21 +25,23 @@ import * as S from './shaders/scene.js';
 // (n tufos por lado, s metros entre tufos, w meia largura da folha).
 // people: quantas pessoas no máximo. tex: tamanho das texturas dos materiais.
 // pom: passos do relevo com parallax (0 desliga) e até quantos metros usa.
+// near: liga a cascata de sombras de perto (180 m em volta do que a câmera olha).
+// ao: oclusão de ambiente na tela (quinas e frestas mais escuras).
 const QUALITY = {
   baixa: {
-    fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000,
+    fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, near: false, ao: false, ssr: 0, dpr: 1, rain: 5000,
     clouds: { width: 240, steps: 18, light: 2 }, rays: 0, tex: 512,
     grass: { near: { n: 56, s: 0.14, w: 0.004 }, far: { n: 64, s: 0.5, w: 0.009 } },
     pom: { steps: 0, dist: 0 }, people: 32, birds: 8, puffs: 6,
   },
   media: {
-    fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000,
+    fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, near: true, ao: true, ssr: 16, dpr: 1.5, rain: 12000,
     clouds: { width: 440, steps: 32, light: 4 }, rays: 16, tex: 1024,
     grass: { near: { n: 110, s: 0.11, w: 0.0032 }, far: { n: 130, s: 0.34, w: 0.007 } },
     pom: { steps: 12, dist: 30 }, people: Infinity, birds: 24, puffs: 10,
   },
   alta: {
-    fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000,
+    fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, near: true, ao: true, ssr: 32, dpr: 2, rain: 20000,
     clouds: { width: 640, steps: 48, light: 5 }, rays: 24, tex: 1024,
     grass: { near: { n: 150, s: 0.09, w: 0.003 }, far: { n: 180, s: 0.28, w: 0.006 } },
     pom: { steps: 24, dist: 45 }, people: Infinity, birds: 24, puffs: 12,
@@ -48,6 +50,7 @@ const QUALITY = {
 const MAX_RAIN = 20000;
 const TERRAIN_MESH_SIZE = 1800;
 const SHADOW_HALF = 650;
+const NEAR_HALF = 90;
 
 const PRESETS = {
   manha: { hour: 8.5, wind: 7, storm: 0, windAngle: 200 },
@@ -211,6 +214,7 @@ function main() {
   let oceanMesh = null;
   let terrainMesh = null;
   let shadowMap = null;
+  let nearMap = null;
   let quality = null;
   function applyQuality(name) {
     quality = QUALITY[name];
@@ -222,7 +226,10 @@ function main() {
     terrainMesh = new Mesh(gl, gridGeometry(quality.terrain));
     if (shadowMap) shadowMap.dispose();
     shadowMap = createShadowMap(gl, quality.shadow);
+    if (nearMap) nearMap.dispose();
+    nearMap = createShadowMap(gl, quality.near ? quality.shadow : 16);
     shadowState.dirty = true;
+    shadowState.near = null;
     resize();
   }
 
@@ -374,13 +381,52 @@ function main() {
   }
 
   // Câmera do sol para o mapa de sombras: olha a ilha de cima, na direção da luz.
-  const shadowState = { dirty: true, frame: 0, sun: [0, 0, 0], viewProj: null };
+  const shadowState = { dirty: true, frame: 0, sun: [0, 0, 0], viewProj: null, near: null, nearKey: '' };
   function lightMatrix(sunDir) {
     const eye = vec3.scale(sunDir, 1000);
     const up = Math.abs(sunDir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
     const view = mat4.lookAt(eye, [0, 0, 0], up);
     const proj = mat4.ortho(-SHADOW_HALF, SHADOW_HALF, -SHADOW_HALF, SHADOW_HALF, 300, 1700);
     return mat4.multiply(proj, view);
+  }
+  // Cascata de perto: mesma direção do sol, mas só NEAR_HALF metros em volta
+  // do ponto que a câmera olha. O centro anda de texel em texel no espaço da
+  // luz, para a borda das sombras não tremer quando a câmera se move.
+  function nearLightMatrix(sunDir, center, size) {
+    const eye = vec3.scale(sunDir, 1000);
+    const up = Math.abs(sunDir[1]) > 0.99 ? [0, 0, 1] : [0, 1, 0];
+    const view = mat4.lookAt(eye, [0, 0, 0], up);
+    const texel = (2 * NEAR_HALF) / size;
+    const lx = view[0] * center[0] + view[4] * center[1] + view[8] * center[2] + view[12];
+    const ly = view[1] * center[0] + view[5] * center[1] + view[9] * center[2] + view[13];
+    const lz = view[2] * center[0] + view[6] * center[1] + view[10] * center[2] + view[14];
+    const cx = Math.round(lx / texel) * texel, cy = Math.round(ly / texel) * texel;
+    const proj = mat4.ortho(cx - NEAR_HALF, cx + NEAR_HALF, cy - NEAR_HALF, cy + NEAR_HALF, -lz - 700, -lz + 700);
+    return { viewProj: mat4.multiply(proj, view), key: `${Math.round(lx / texel)},${Math.round(ly / texel)}` };
+  }
+  function drawShadowMap(map, viewProj, env, oceanTextures, time) {
+    gl.bindFramebuffer(gl.FRAMEBUFFER, map.fb);
+    gl.viewport(0, 0, map.size, map.size);
+    gl.disable(gl.BLEND);
+    gl.enable(gl.DEPTH_TEST);
+    gl.depthFunc(gl.LESS);
+    gl.depthMask(true);
+    gl.clear(gl.DEPTH_BUFFER_BIT);
+    gl.enable(gl.POLYGON_OFFSET_FILL);
+    gl.polygonOffset(1.5, 3.0);
+    const shadowCommon = { ...env, ...oceanTextures, u_routes: props.routes, u_time: time, u_cameraPos: camera.eye, u_viewProj: viewProj };
+    progs.terrainShadow.use().set({ ...shadowCommon, u_meshSize: TERRAIN_MESH_SIZE });
+    terrainMesh.draw();
+    progs.propsShadow.use().set(shadowCommon);
+    propsMesh.draw();
+    if (characters.ready) {
+      progs.charsShadow.use().set({ ...shadowCommon, ...characters.uniforms() });
+      characters.draw(progs.charsShadow);
+    } else {
+      progs.peopleShadow.use().set(shadowCommon);
+      peopleMesh.draw();
+    }
+    gl.disable(gl.POLYGON_OFFSET_FILL);
   }
 
   // ------------------------------------------------------------ interface
@@ -455,28 +501,20 @@ function main() {
         shadowState.sun = env.u_sunDir;
         shadowState.viewProj = lightMatrix(env.u_sunDir);
         shadowState.dirty = false;
-        gl.bindFramebuffer(gl.FRAMEBUFFER, shadowMap.fb);
-        gl.viewport(0, 0, shadowMap.size, shadowMap.size);
-        gl.disable(gl.BLEND);
-        gl.enable(gl.DEPTH_TEST);
-        gl.depthFunc(gl.LESS);
-        gl.depthMask(true);
-        gl.clear(gl.DEPTH_BUFFER_BIT);
-        gl.enable(gl.POLYGON_OFFSET_FILL);
-        gl.polygonOffset(1.5, 3.0);
-        const shadowCommon = { ...env, ...oceanTextures, u_routes: props.routes, u_time: time, u_cameraPos: camera.eye, u_viewProj: shadowState.viewProj };
-        progs.terrainShadow.use().set({ ...shadowCommon, u_meshSize: TERRAIN_MESH_SIZE });
-        terrainMesh.draw();
-        progs.propsShadow.use().set(shadowCommon);
-        propsMesh.draw();
-        if (characters.ready) {
-          progs.charsShadow.use().set({ ...shadowCommon, ...characters.uniforms() });
-          characters.draw(progs.charsShadow);
-        } else {
-          progs.peopleShadow.use().set(shadowCommon);
-          peopleMesh.draw();
+        drawShadowMap(shadowMap, shadowState.viewProj, env, oceanTextures, time);
+      }
+      // Cascata de perto: só quando a câmera está perto do chão.
+      const nearUse = quality.near && camera.state.distance < 320;
+      if (nearUse) {
+        const nm = nearLightMatrix(env.u_sunDir, camera.state.target, nearMap.size);
+        if (moved || periodic || nm.key !== shadowState.nearKey || !shadowState.near) {
+          shadowState.near = nm.viewProj;
+          shadowState.nearKey = nm.key;
+          drawShadowMap(nearMap, nm.viewProj, env, oceanTextures, time);
         }
-        gl.disable(gl.POLYGON_OFFSET_FILL);
+      } else {
+        shadowState.near = null;
+        shadowState.nearKey = '';
       }
     }
 
@@ -501,6 +539,9 @@ function main() {
       u_lightViewProj: shadowState.viewProj || camera.viewProj,
       u_shadowOn: sunUp && shadowState.viewProj ? 1 : 0,
       u_shadowSize: shadowMap.size,
+      u_shadowNear: nearMap.tex,
+      u_nearViewProj: shadowState.near || camera.viewProj,
+      u_nearOn: sunUp && shadowState.near ? 1 : 0,
       u_cloudNoise: cloudNoise,
       ...materials.uniforms(),
       u_pomSteps: quality.pom.steps,
@@ -581,6 +622,14 @@ function main() {
 
     // O mar precisa enxergar o que já foi desenhado (fundo, reflexos).
     post.copyScene();
+    if (quality.ao) {
+      post.ambientOcclusion({
+        invViewProj: camera.invViewProj, cameraPos: camera.eye,
+        projScale: camera.proj[5] * canvas.height * 0.25,
+      });
+      gl.bindFramebuffer(gl.FRAMEBUFFER, post.sceneTarget.fb);
+      gl.viewport(0, 0, canvas.width, canvas.height);
+    }
     progs.ocean.use().set({
       ...common,
       ...oceanTextures,

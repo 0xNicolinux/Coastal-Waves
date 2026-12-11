@@ -306,31 +306,51 @@ uniform highp sampler2DShadow u_shadowMap;
 uniform mat4 u_lightViewProj;
 uniform float u_shadowOn;
 uniform float u_shadowSize;
+// Cascata de perto: um segundo mapa de sombras que cobre só 180 m em volta
+// do ponto que a câmera olha, sete vezes mais fino que o mapa da ilha toda.
+uniform highp sampler2DShadow u_shadowNear;
+uniform mat4 u_nearViewProj;
+uniform float u_nearOn;
 
-float sunShadow(vec3 p, vec3 n) {
-  if (u_shadowOn < 0.5) return 1.0;
-  vec4 lp = u_lightViewProj * vec4(p + n * 0.35, 1.0);
-  vec3 s = lp.xyz / lp.w * 0.5 + 0.5;
-  if (s.x <= 0.0 || s.y <= 0.0 || s.x >= 1.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
+// 12 amostras num disco de Vogel girado por um ruído de gradiente por pixel
+// (o mesmo truque dos motores atuais): a borda da sombra fica macia e sem os
+// degraus quadrados do filtro em grade. Cada amostra já compara 2×2 no
+// hardware. radius é o raio do disco em texels.
+float shadowDisk(highp sampler2DShadow map, vec3 s, float radius, float bias) {
   float texel = 1.0 / u_shadowSize;
-  // 12 amostras num disco de Vogel girado por um ruído de gradiente por pixel
-  // (o mesmo truque dos motores atuais): a borda da sombra fica macia e sem os
-  // degraus quadrados do filtro em grade. Cada amostra já compara 2×2 no
-  // hardware.
   float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
   float cr = cos(rot), sr = sin(rot);
   float sum = 0.0;
   for (int i = 0; i < 12; i++) {
-    float r = sqrt((float(i) + 0.5) / 12.0) * 1.9;
+    float r = sqrt((float(i) + 0.5) / 12.0) * radius;
     float a = float(i) * 2.3999632;
     vec2 o = vec2(cos(a), sin(a)) * r;
     o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr);
-    sum += texture(u_shadowMap, vec3(s.xy + o * texel, s.z - 0.0004));
+    sum += texture(map, vec3(s.xy + o * texel, s.z - bias));
   }
-  // Perto da borda do mapa de sombras a sombra some aos poucos, sem corte reto.
-  vec2 e = min(s.xy, 1.0 - s.xy);
-  float edge = smoothstep(0.0, 0.04, min(e.x, e.y));
-  return mix(1.0, sum / 12.0, edge);
+  return sum / 12.0;
+}
+
+float sunShadow(vec3 p, vec3 n) {
+  if (u_shadowOn < 0.5) return 1.0;
+  float nearW = 0.0, nearS = 1.0;
+  if (u_nearOn > 0.5) {
+    vec4 ln = u_nearViewProj * vec4(p + n * 0.1, 1.0);
+    vec3 sn = ln.xyz / ln.w * 0.5 + 0.5;
+    vec2 en = min(sn.xy, 1.0 - sn.xy);
+    nearW = smoothstep(0.0, 0.12, min(en.x, en.y)) * step(sn.z, 1.0);
+    if (nearW > 0.0) nearS = shadowDisk(u_shadowNear, sn, 2.4, 0.00012);
+    if (nearW >= 1.0) return nearS;
+  }
+  vec4 lp = u_lightViewProj * vec4(p + n * 0.35, 1.0);
+  vec3 s = lp.xyz / lp.w * 0.5 + 0.5;
+  float far = 1.0;
+  if (s.x > 0.0 && s.y > 0.0 && s.x < 1.0 && s.y < 1.0 && s.z < 1.0) {
+    // Perto da borda do mapa de sombras a sombra some aos poucos, sem corte reto.
+    vec2 e = min(s.xy, 1.0 - s.xy);
+    far = mix(1.0, shadowDisk(u_shadowMap, s, 1.9, 0.0004), smoothstep(0.0, 0.04, min(e.x, e.y)));
+  }
+  return mix(far, nearS, nearW);
 }
 `;
 
