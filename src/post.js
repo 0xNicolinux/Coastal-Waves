@@ -170,6 +170,7 @@ uniform vec3 u_tint;
 uniform float u_vignette;
 uniform float u_time;
 uniform float u_lightning;
+uniform float u_scotopic;      // 0 de dia, 1 de noite: visão noturna
 
 // Curva de tons no estilo ACES (aproximação de Krzysztof Narkowicz), canal a
 // canal. A versão com matrizes de cor jogava verdes escuros para preto puro
@@ -190,7 +191,19 @@ void main() {
   vec3 rays = texture(u_rays, v_uv).rgb * 0.4
             + (texture(u_rays, v_uv + vec2(rt.x, rt.y)).rgb + texture(u_rays, v_uv - vec2(rt.x, rt.y)).rgb
              + texture(u_rays, v_uv + vec2(rt.x, -rt.y)).rgb + texture(u_rays, v_uv - vec2(rt.x, -rt.y)).rgb) * 0.15;
-  vec3 hdr = (texture(u_scene, v_uv).rgb + rays * u_raysStrength) * u_exposure;
+  // Aberração cromática da lente, bem leve: só nos cantos o vermelho e o
+  // azul se afastam um pixel ou dois do centro.
+  vec2 dc = v_uv - 0.5;
+  vec2 ca = dc * dot(dc, dc) * 0.006;
+  vec3 scene = vec3(texture(u_scene, v_uv + ca).r, texture(u_scene, v_uv).g, texture(u_scene, v_uv - ca).b);
+  // Visão noturna (efeito Purkinje): no escuro o olho enxerga com os
+  // bastonetes, que veem sem cor e puxado para o azul. Só o que está escuro
+  // muda; a luz quente dos postes e das janelas continua quente.
+  float lumPre = dot(scene, vec3(0.2126, 0.7152, 0.0722));
+  float rods = dot(scene, vec3(0.05, 0.53, 0.42));
+  float scot = u_scotopic * (1.0 - smoothstep(0.004, 0.045, lumPre)) * 0.7;
+  scene = mix(scene, rods * vec3(0.62, 0.8, 1.18), scot);
+  vec3 hdr = (scene + rays * u_raysStrength) * u_exposure;
   hdr += texture(u_bloom, v_uv).rgb * u_bloomStrength;
   hdr *= u_tint;
   hdr *= 1.0 + u_lightning * 0.3;
@@ -222,10 +235,25 @@ const FXAA_FS = `${HEADER}
 uniform sampler2D u_src;
 uniform vec2 u_texel;
 uniform float u_enabled;
+uniform float u_sharpen;   // 0 desliga, 1 máximo
+// Nitidez adaptativa ao contraste (a ideia do CAS da AMD): realça o detalhe
+// das texturas que o FXAA e a filtragem amaciam, mais onde o contraste é
+// baixo e quase nada onde já é forte, sem criar halos.
+vec3 sharpen(vec3 c) {
+  vec3 n = texture(u_src, v_uv + vec2(0.0, -u_texel.y)).rgb;
+  vec3 s = texture(u_src, v_uv + vec2(0.0, u_texel.y)).rgb;
+  vec3 e = texture(u_src, v_uv + vec2(u_texel.x, 0.0)).rgb;
+  vec3 w = texture(u_src, v_uv + vec2(-u_texel.x, 0.0)).rgb;
+  vec3 mn = min(c, min(min(n, s), min(e, w)));
+  vec3 mx = max(c, max(max(n, s), max(e, w)));
+  vec3 amp = sqrt(clamp(min(mn, 1.0 - mx) / max(mx, 1e-4), 0.0, 1.0));
+  vec3 wt = -amp / mix(8.0, 5.0, u_sharpen);
+  return clamp((c + (n + s + e + w) * wt) / (1.0 + 4.0 * wt), 0.0, 1.0);
+}
 void main() {
   vec4 center = texture(u_src, v_uv);
   if (u_enabled < 0.5) {
-    o_color = vec4(center.rgb, 1.0);
+    o_color = vec4(u_sharpen > 0.0 ? sharpen(center.rgb) : center.rgb, 1.0);
     return;
   }
   float lumaM = center.a;
@@ -236,7 +264,7 @@ void main() {
   float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
   float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
   if (lumaMax - lumaMin < max(0.0312, lumaMax * 0.125)) {
-    o_color = vec4(center.rgb, 1.0);
+    o_color = vec4(u_sharpen > 0.0 ? sharpen(center.rgb) : center.rgb, 1.0);
     return;
   }
   vec2 dir = vec2(-((lumaNW + lumaNE) - (lumaSW + lumaSE)), (lumaNW + lumaSW) - (lumaNE + lumaSE));
@@ -475,9 +503,10 @@ export class PostProcess {
       u_vignette: params.vignette,
       u_time: params.time,
       u_lightning: params.lightning,
+      u_scotopic: params.scotopic || 0,
     });
     this.pass(null, this.fxaa, {
-      u_src: ldr.color, u_texel: [1 / ldr.width, 1 / ldr.height], u_enabled: params.fxaa ? 1 : 0,
+      u_src: ldr.color, u_texel: [1 / ldr.width, 1 / ldr.height], u_enabled: params.fxaa ? 1 : 0, u_sharpen: params.sharpen || 0,
     });
     gl.depthMask(true);
   }
