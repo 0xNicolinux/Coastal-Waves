@@ -31,6 +31,85 @@ void main() {
 }
 `;
 
+// Atmosfera física (espalhamento de Rayleigh, Mie e absorção do ozônio),
+// calculada uma vez por quadro numa textura pequena: x = ângulo em volta do
+// sol (0 a 180°), y = altura acima do horizonte (mais linhas perto dele).
+// Quem desenha o céu, a neblina e os reflexos só lê essa textura. Inclui a
+// sombra da Terra no crepúsculo e um termo simples de espalhamento múltiplo.
+export const SKYLUT_FS = `${HEADER}
+uniform vec3 u_sunDir;
+in vec2 v_ndc;
+out vec4 o_color;
+const float RG = 6360e3;
+const float RT = 6460e3;
+const vec3 BETA_R = vec3(5.802e-6, 13.558e-6, 33.1e-6);
+const float BETA_MS = 1.6e-6;
+const float BETA_ME = 1.8e-6;
+const vec3 BETA_O = vec3(0.65e-6, 1.881e-6, 0.085e-6);
+const float MIE_G = 0.8;
+
+vec3 density(float h) {
+  return vec3(exp(-h / 8000.0), exp(-h / 1200.0), max(0.0, 1.0 - abs(h - 25000.0) / 15000.0));
+}
+vec3 extinction(vec3 d) {
+  return BETA_R * d.x + BETA_ME * d.y + BETA_O * d.z;
+}
+float toTop(vec3 p, vec3 d) {
+  float b = dot(p, d);
+  float c = dot(p, p) - RT * RT;
+  return -b + sqrt(max(b * b - c, 0.0));
+}
+bool hitsGround(vec3 p, vec3 d) {
+  float b = dot(p, d);
+  float c = dot(p, p) - RG * RG;
+  float disc = b * b - c;
+  return disc > 0.0 && -b - sqrt(disc) > 0.0;
+}
+
+void main() {
+  vec2 uv = v_ndc * 0.5 + 0.5;
+  float phi = uv.x * 3.14159265;
+  float e = uv.y * uv.y * 1.5707963;
+  float se = asin(clamp(u_sunDir.y, -1.0, 1.0));
+  vec3 d = vec3(cos(e) * cos(phi), sin(e), cos(e) * sin(phi));
+  vec3 L = vec3(cos(se), sin(se), 0.0);
+  vec3 p0 = vec3(0.0, RG + 50.0, 0.0);
+  float tmax = toTop(p0, d);
+  float mu = dot(d, L);
+  float pR = 3.0 / (16.0 * 3.14159265) * (1.0 + mu * mu);
+  float g2 = MIE_G * MIE_G;
+  float pM = 3.0 / (8.0 * 3.14159265) * ((1.0 - g2) * (1.0 + mu * mu)) / ((2.0 + g2) * pow(1.0 + g2 - 2.0 * MIE_G * mu, 1.5));
+  float msK = 0.05 * clamp(sin(se) * 4.0 + 0.6, 0.0, 1.0);
+  vec3 od = vec3(0.0);
+  vec3 acc = vec3(0.0);
+  const int N = 24;
+  for (int i = 0; i < N; i++) {
+    float f0 = float(i) / float(N);
+    float f1 = float(i + 1) / float(N);
+    float t = tmax * (f0 + 0.5 / float(N)) * (f0 + 0.5 / float(N));
+    float dt = tmax * (f1 * f1 - f0 * f0);
+    vec3 p = p0 + d * t;
+    vec3 dn = density(length(p) - RG);
+    vec3 ext = extinction(dn);
+    od += ext * dt * 0.5;
+    // luz do sol até esse ponto
+    float tl = toTop(p, L);
+    vec3 odl = vec3(0.0);
+    for (int j = 0; j < 6; j++) {
+      vec3 q = p + L * (tl * (float(j) + 0.5) / 6.0);
+      odl += extinction(density(length(q) - RG)) * (tl / 6.0);
+    }
+    vec3 Tl = hitsGround(p, L) ? vec3(0.0) : exp(-odl);
+    vec3 Tv = exp(-od);
+    vec3 sc = BETA_R * dn.x;
+    float sm = BETA_MS * dn.y;
+    acc += Tv * (Tl * (sc * pR + sm * pM) + (sc + sm) * msK * exp(-odl * 0.5)) * dt;
+    od += ext * dt * 0.5;
+  }
+  o_color = vec4(acc * 12.0 * vec3(0.95, 0.98, 1.06), 1.0);
+}
+`;
+
 export const SKY_FS = `${HEADER}
 ${ENV_UNIFORMS}
 uniform mat4 u_invViewProj;
@@ -69,6 +148,7 @@ uniform mat4 u_invViewProj;
 uniform float u_steps;
 uniform float u_lightSteps;
 uniform float u_frameJitter;
+uniform sampler2D u_skyLut;
 in vec2 v_ndc;
 out vec4 o_color;
 ${NOISE}
@@ -101,6 +181,14 @@ void main() {
   vec3 flash = vec3(0.8, 0.85, 1.0) * u_lightning * 2.0;
   float extinction = 0.011 * (1.0 + u_storm * 0.8);
   float lightStep = 140.0;
+  // Luz do céu: o topo da nuvem recebe o azul do zênite (da atmosfera do quadro);
+  // a base recebe o reflexo mais fraco e esverdeado do mar.
+  vec3 skyTop = texture(u_skyLut, vec2(0.5, 1.0)).rgb;
+  vec3 ambTop = mix(u_ambient * 2.1, skyTop * 2.4 + u_ambient * 0.6, u_dayFactor * (1.0 - u_storm * 0.7));
+  vec3 ambBottom = u_ambient * vec3(0.8, 0.95, 0.95);
+  // Pó (powder): onde a nuvem é fina, a luz que entra quase não se espalha para
+  // cá; dá os vincos escuros entre as "couves-flor". Some olhando para o sol.
+  float powderAmt = 0.4 * (1.0 - max(cosA, 0.0));
 
   float T = 1.0;
   vec3 L = vec3(0.0);
@@ -120,9 +208,10 @@ void main() {
       // Luz direta: Beer mais um termo suave que imita o espalhamento múltiplo
       // (pesos do World Turtle, de crossps, licença MIT; não passa de 1).
       float direct = exp(-od * 0.9) * 0.85 + 0.15 * exp(-od * 0.12);
+      direct *= mix(1.0, 1.0 - exp(-d * 6.0), powderAmt);
       float hf = clamp((pos.y - CLOUD_BOTTOM) / (CLOUD_TOP - CLOUD_BOTTOM), 0.0, 1.0);
       vec3 lum = u_sunColor * (0.35 + 3.8 * phase) * direct
-               + (u_ambient * 2.1 + moon) * (0.45 + 0.55 * hf)
+               + mix(ambBottom, ambTop, hf) + moon * (0.45 + 0.55 * hf)
                + flash;
       float sigma = d * extinction;
       float stepT = exp(-sigma * dt);

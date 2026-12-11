@@ -3,6 +3,7 @@
 
 import {
   createContext, Program, Mesh, createTexture, createFullscreenTriangle, gridGeometry, createShadowMap,
+  createRenderTarget,
 } from './gl.js';
 import { OceanFFT, defaultCascades } from './ocean-fft.js';
 import { generateIsland, packTerrain } from './island.js';
@@ -105,6 +106,7 @@ function main() {
 
   const progs = {
     sky: new Program(gl, S.SKY_VS, S.SKY_FS, 'céu'),
+    skyLut: new Program(gl, S.SKY_VS, S.SKYLUT_FS, 'atmosfera'),
     ocean: new Program(gl, S.OCEAN_VS, S.OCEAN_FS, 'mar'),
     terrain: new Program(gl, S.TERRAIN_VS, S.TERRAIN_FS, 'ilha'),
     props: new Program(gl, S.PROPS_VS, S.PROPS_FS, 'vila'),
@@ -183,6 +185,7 @@ function main() {
   const lampPos = [island.lighthouse[0], island.lighthouse[1] + props.lampHeight, island.lighthouse[2]];
 
   const post = new PostProcess(gl);
+  const skyLut = createRenderTarget(gl, 128, 64, { internalFormat: gl.RGBA16F, type: gl.HALF_FLOAT });
 
   let ocean = null;
   let oceanMesh = null;
@@ -235,6 +238,52 @@ function main() {
   let nextLightning = 4;
   let beamAngle = 0;
 
+  // Cor do sol pela própria atmosfera (a mesma do céu): quanto de cada cor
+  // atravessa o ar até aqui. Ao meio-dia é quase branco; baixo, o azul some
+  // primeiro, depois o verde, e o sol fica laranja e então vermelho.
+  const sunTint = (() => {
+    const RG = 6360e3;
+    const RT = 6460e3;
+    const BR = [5.802e-6, 13.558e-6, 33.1e-6];
+    const BO = [0.65e-6, 1.881e-6, 0.085e-6];
+    const trans = (sy) => {
+      const cy = Math.sqrt(Math.max(0, 1 - sy * sy));
+      const p = [0, RG + 50];
+      const d = [cy, sy];
+      const b = p[1] * d[1];
+      const c = p[1] * p[1] - RT * RT;
+      const tmax = -b + Math.sqrt(Math.max(b * b - c, 0));
+      const od = [0, 0, 0];
+      const N = 32;
+      for (let i = 0; i < N; i++) {
+        const f0 = i / N;
+        const f1 = (i + 1) / N;
+        const t = tmax * ((f0 + 0.5 / N) ** 2);
+        const dtt = tmax * (f1 * f1 - f0 * f0);
+        const x = d[0] * t;
+        const y = p[1] + d[1] * t;
+        const h = Math.hypot(x, y) - RG;
+        const dr = Math.exp(-h / 8000);
+        const dm = Math.exp(-h / 1200);
+        const dO = Math.max(0, 1 - Math.abs(h - 25000) / 15000);
+        for (let k = 0; k < 3; k++) od[k] += (BR[k] * dr + 1.8e-6 * dm + BO[k] * dO) * dtt;
+      }
+      return od.map((v) => Math.exp(-v));
+    };
+    const zenith = trans(1);
+    const cache = new Map();
+    return (sy) => {
+      const key = Math.round(Math.max(sy, -0.05) * 400);
+      if (!cache.has(key)) {
+        const t = trans(Math.max(key / 400, 0.0));
+        // um pouco quente mesmo ao meio-dia, como o sol de verdade visto daqui
+        const warmth = [1, 0.965, 0.9];
+        cache.set(key, t.map((v, k) => (v / zenith[k]) * warmth[k]));
+      }
+      return cache.get(key);
+    };
+  })();
+
   function environment(dt) {
     const theta = (settings.hour / 24) * Math.PI * 2 - Math.PI / 2;
     const sunDir = vec3.normalize([Math.cos(theta), Math.sin(theta) * 0.95, -0.35]);
@@ -243,8 +292,8 @@ function main() {
     const day = smoothstep(-0.12, 0.25, sy);
     const storm = settings.storm;
 
-    const low = smoothstep(-0.02, 0.35, sy);
-    const warm = [1.0, lerp(0.45, 0.95, low), lerp(0.2, 0.86, low)];
+    const tint = sunTint(sy);
+    const warm = [0, 1, 2].map((k) => tint[k] / Math.max(tint[0], 1e-3));
     const sunStrength = 2.6 * smoothstep(-0.03, 0.12, sy) * (1 - storm * 0.85);
     const sunColor = vec3.scale(warm, sunStrength);
 
@@ -411,8 +460,15 @@ function main() {
       }
     }
 
+    // Atmosfera do quadro: uma textura pequena que o céu, a neblina e os reflexos leem.
+    gl.disable(gl.DEPTH_TEST);
+    gl.disable(gl.BLEND);
+    gl.depthMask(false);
+    post.pass(skyLut, progs.skyLut, { u_sunDir: env.u_sunDir });
+
     const common = {
       ...env,
+      u_skyLut: skyLut.color,
       u_routes: props.routes,
       u_routeBoats: props.routeBoats,
       u_time: time,

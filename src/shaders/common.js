@@ -82,19 +82,22 @@ float cloudCover(vec3 dir) {
   return smoothstep(1.0 - cover, 1.0 - cover + 0.35, n) * smoothstep(0.0, 0.18, dir.y);
 }
 
+uniform sampler2D u_skyLut; // atmosfera física deste quadro (veja SKYLUT_FS)
+
 vec3 skyGradient(vec3 dir) {
-  float sunH = u_sunDir.y;
-  float day = smoothstep(-0.12, 0.25, sunH);
-  float twilight = smoothstep(-0.28, -0.02, sunH) * (1.0 - smoothstep(0.02, 0.4, sunH));
-  float y = max(dir.y, 0.0);
-  vec3 zenith = mix(vec3(0.004, 0.009, 0.025), vec3(0.16, 0.36, 0.78), day);
-  vec3 horizon = mix(vec3(0.02, 0.035, 0.07), vec3(0.6, 0.74, 0.9), day);
+  float y = clamp(dir.y, 0.0, 1.0);
+  vec2 h = dir.xz;
+  vec2 sh = u_sunDir.xz;
+  float lh = length(h);
+  float ls = length(sh);
+  float c = (lh > 1e-4 && ls > 1e-4) ? dot(h / lh, sh / ls) : 1.0;
+  float phi = acos(clamp(c, -1.0, 1.0)) / 3.14159265;
+  float v = sqrt(asin(y) / 1.5707963);
+  vec3 col = texture(u_skyLut, vec2(phi, v)).rgb;
+  // Noite: um céu escuro e azulado (luar e brilho do ar), que a física sozinha não dá.
+  float day = smoothstep(-0.12, 0.25, u_sunDir.y);
   float g = pow(1.0 - y, 5.0);
-  vec3 col = mix(zenith, horizon, g);
-  float sd = max(dot(dir, u_sunDir), 0.0);
-  vec3 sunset = vec3(1.0, 0.42, 0.14);
-  col += sunset * twilight * (pow(sd, 5.0) * 1.2 + 0.35 * g);
-  col += vec3(1.0, 0.85, 0.6) * day * pow(sd, 24.0) * 0.35;
+  col += mix(vec3(0.004, 0.009, 0.025), vec3(0.02, 0.035, 0.07), g) * (1.0 - day);
   return col;
 }
 
@@ -158,6 +161,9 @@ vec3 fogColor(vec3 dir) {
   vec3 fogCol = skyGradient(vec3(dir.x, 0.02, dir.z));
   float lum = dot(fogCol, vec3(0.299, 0.587, 0.114));
   fogCol = mix(fogCol, vec3(lum) * vec3(0.75, 0.8, 0.88), u_storm * 0.7);
+  // contra o sol baixo o horizonte fica muito claro: segura para a neblina não lavar a ilha
+  float peak = max(max(fogCol.r, fogCol.g), fogCol.b);
+  fogCol *= peak > 1.8 ? 1.8 / peak * (1.0 + log(peak / 1.8) * 0.3) : 1.0;
   // Na chuva a neblina fica mais clara e acinzentada (cortina de chuva ao longe).
   fogCol = mix(fogCol, vec3(lum * 1.1) * vec3(0.8, 0.84, 0.9), u_rain * 0.35);
   fogCol += vec3(0.6, 0.65, 0.8) * u_lightning * 0.4;
