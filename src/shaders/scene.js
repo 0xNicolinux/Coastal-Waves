@@ -68,6 +68,7 @@ ${ENV_UNIFORMS}
 uniform mat4 u_invViewProj;
 uniform float u_steps;
 uniform float u_lightSteps;
+uniform float u_frameJitter;
 in vec2 v_ndc;
 out vec4 o_color;
 ${NOISE}
@@ -89,8 +90,9 @@ void main() {
   float t1 = (CLOUD_TOP - u_cameraPos.y) / dir.y;
   t1 = min(t1, t0 + 14000.0);
   float dt = (t1 - t0) / u_steps;
-  // Deslocamento por pixel para não formar faixas (ruído de gradiente intercalado).
-  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+  // Deslocamento por pixel para não formar faixas (ruído de gradiente
+  // intercalado), mudando a cada quadro para a média temporal apagar o grão.
+  float jitter = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))) + u_frameJitter);
 
   float cosA = dot(dir, u_sunDir);
   float phase = mix(henyeyGreenstein(cosA, 0.65), henyeyGreenstein(cosA, -0.2), 0.35);
@@ -115,10 +117,11 @@ void main() {
         od += cloudDensity(pos + u_sunDir * s, false) * lightStep * (1.0 + float(j) * 0.8);
       }
       od *= extinction;
-      // Luz direta (com um termo que imita o espalhamento múltiplo) e luz do céu.
-      float direct = exp(-od) + 0.35 * exp(-od * 0.25);
+      // Luz direta: Beer mais um termo suave que imita o espalhamento múltiplo
+      // (pesos do World Turtle, de crossps, licença MIT; não passa de 1).
+      float direct = exp(-od * 0.9) * 0.85 + 0.15 * exp(-od * 0.12);
       float hf = clamp((pos.y - CLOUD_BOTTOM) / (CLOUD_TOP - CLOUD_BOTTOM), 0.0, 1.0);
-      vec3 lum = u_sunColor * (0.3 + 3.2 * phase) * direct
+      vec3 lum = u_sunColor * (0.35 + 3.8 * phase) * direct
                + (u_ambient * 2.1 + moon) * (0.45 + 0.55 * hf)
                + flash;
       float sigma = d * extinction;
@@ -435,9 +438,9 @@ vec3 grassFieldColor(vec2 xz) {
   float m1 = grassMacro(xz, 0.05);
   float m2 = grassMacro(xz + 31.0, 0.013);
   float m3 = vnoise(xz * 0.7 + 5.0);
-  vec3 fresh = vec3(0.05, 0.12, 0.018);
-  vec3 olive = vec3(0.08, 0.105, 0.026);
-  vec3 dry = vec3(0.17, 0.145, 0.06);
+  vec3 fresh = vec3(0.056, 0.106, 0.032);
+  vec3 olive = vec3(0.08, 0.1, 0.038);
+  vec3 dry = vec3(0.16, 0.14, 0.07);
   vec3 c = mix(fresh, olive, smoothstep(0.3, 0.72, m1));
   c = mix(c, dry, smoothstep(0.55, 0.85, m2) * 0.5);
   return c * (0.85 + 0.3 * m3);
@@ -495,7 +498,7 @@ void groundLayer(int layer, float scale, float w, vec2 p, vec2 dx, vec2 dy, floa
   c = max(c, 0.0) * clamp(mix(1.0, lb / max(dot(avg, vec3(0.333)), 0.02), 0.5), 0.6, 1.5);
   if (layer == 0) {
     const vec3 LUMA = vec3(0.2126, 0.7152, 0.0722);
-    float detail = clamp(pow(dot(c, LUMA) / max(dot(avg, LUMA), 0.02), 0.7), 0.6, 1.45);
+    float detail = clamp(pow(dot(c, LUMA) / max(dot(avg, LUMA), 0.02), 0.55), 0.7, 1.32);
     c = grassFieldColor(p) * mix(1.0, detail, detailFade);
   }
   albedo += c * w;
@@ -613,6 +616,9 @@ void main() {
     float under = wGrass * (1.0 - patches) * (1.0 - smoothstep(u_grassRadius * 0.7, u_grassRadius, camDist));
     // (menos onde só há o anel de folhas espaçado, para não fazer uma faixa escura)
     albedo *= mix(vec3(1.0), vec3(0.55, 0.5, 0.42), under * mix(0.85, 0.4, smoothstep(u_grassNear * 0.6, u_grassNear, camDist)));
+    // Onde as folhas acabam, o gramado visto de longe tem o tom médio delas
+    // (pontas claras e frestas escuras), não o do chão liso.
+    albedo *= mix(vec3(1.0), vec3(0.78, 0.8, 0.78), wGrass * (1.0 - patches) * smoothstep(u_grassRadius * 0.6, u_grassRadius, camDist));
     // Fundo das frestas mais escuro.
     albedo *= mix(1.0, cavity(ex.r), reliefFade);
 
@@ -676,18 +682,18 @@ void main() {
 // cartão há menos folhas, para não aparecer a quina do quadrado.
 const LEAF_MASK = `
 float leafMask(vec2 uv, float seed) {
-  for (int g = 0; g < 2; g++) {
-    vec2 q = uv * 5.0 + float(g) * 0.5;
+  for (int g = 0; g < 3; g++) {
+    vec2 q = uv * 5.0 + vec2(float(g) * 0.5, float(g) * 0.33);
     vec2 cell = floor(q);
     vec2 h = hash22(cell + seed * 1.37 + float(g) * 17.0);
     // menos folhas perto da borda: o cartão fica redondo e irregular, sem quina
-    float rc = length((cell + 0.5 - float(g) * 0.5) / 5.0 - 0.5);
+    float rc = length((cell + 0.5 - vec2(float(g) * 0.5, float(g) * 0.33)) / 5.0 - 0.5);
     if (hash12(cell + seed * 3.1 + float(g)) > 1.0 - smoothstep(0.22, 0.5, rc)) continue;
     vec2 f = q - cell - 0.5 - (h - 0.5) * 0.3;
     float a = hash12(cell * 1.7 + seed + float(g) * 5.0) * 6.2831853;
     vec2 r = vec2(cos(a) * f.x + sin(a) * f.y, -sin(a) * f.x + cos(a) * f.y);
-    float t = r.y / 0.42;
-    float w = 0.2 * sqrt(max(1.0 - t * t, 0.0)) * (1.0 - 0.35 * t);
+    float t = r.y / 0.44;
+    float w = 0.22 * sqrt(max(1.0 - t * t, 0.0)) * (1.0 - 0.35 * t);
     if (abs(t) < 1.0 && abs(r.x) < w) return 1.0;
   }
   return 0.0;
@@ -1192,6 +1198,8 @@ uniform float u_spacing;
 uniform float u_radius;     // até onde vai este anel
 uniform float u_inner;      // onde ele começa
 uniform float u_bladeWidth; // meia largura da folha na base (m)
+uniform float u_thinTo;     // fração de folhas que sobra na borda (anel de perto)
+uniform float u_widthTo;    // quanto a folha alarga até a borda (anel de perto)
 out vec3 v_world;
 out vec3 v_normal;
 out vec3 v_color;
@@ -1206,16 +1214,19 @@ void main() {
   float camD = distance(base, u_cameraPos.xz);
   vec4 ter = terrainSample(base);
   float density = texture(u_groundMask, base / u_terrainExtent + 0.5).b * (1.0 - grassBare(base));
-  // Some aos poucos nas bordas do anel (as folhas afundam no chão, que tem a mesma cor).
-  float grow = (1.0 - smoothstep(u_radius * 0.7, u_radius, camD))
-             * (u_inner > 0.0 ? smoothstep(u_inner * 0.55, u_inner, camD) : 1.0);
+  // O anel de perto fica ralo até a densidade do de longe; nas bordas as
+  // folhas afundam no chão, que tem a mesma cor.
+  float edge = smoothstep(u_radius * 0.35, u_radius * 0.95, camD);
+  float thin = mix(1.0, u_thinTo, edge);
+  float grow = (1.0 - smoothstep(u_radius * (u_thinTo < 1.0 ? 0.9 : 0.7), u_radius, camD))
+             * (u_inner > 0.0 ? smoothstep(u_inner * 0.8, u_inner, camD) : 1.0);
   v_world = vec3(0.0);
   v_normal = vec3(0.0, 1.0, 0.0);
   v_color = vec3(0.0);
   v_t = 0.0;
   float k = a_position.z;
   vec2 bseed = cell + k * 7.31;
-  if (hash12(bseed + 5.1) > density * 1.1 || grow <= 0.0 || ter.r < 0.4) {
+  if (hash12(bseed + 5.1) > density * 1.1 || hash12(bseed + 12.3) > thin || grow <= 0.0 || ter.r < 0.4) {
     // folha sem grama: todos os vértices fora da tela
     gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
     return;
@@ -1233,7 +1244,7 @@ void main() {
   float y = a_position.y;
   // Afina até a ponta. Longe, nunca menos que uns 0,7 pixel (senão pisca).
   float taper = 1.0 - pow(y, 1.6) * 0.95;
-  float width = max(u_bladeWidth * (0.7 + 0.6 * hash12(bseed + 2.1)), camD * 0.0006) * taper;
+  float width = max(u_bladeWidth * mix(1.0, u_widthTo, edge) * (0.7 + 0.6 * hash12(bseed + 2.1)), camD * 0.0006) * taper;
   // Folha curva (arco que cresce com a altura) e vento: rajadas que passam
   // pelo campo e um tremor de cada folha.
   float curl = (0.15 + 0.6 * hash12(bseed + 1.7)) * height;
@@ -1259,9 +1270,9 @@ void main() {
   // cada folha um pouco diferente e algumas secas.
   vec3 field = grassFieldColor(root);
   float tone = hash12(bseed + 8.8);
-  vec3 tip = field * mix(vec3(1.2, 1.25, 1.05), vec3(1.6, 1.5, 1.0), tone);
-  tip = mix(tip, vec3(0.2, 0.17, 0.07), step(0.94, hash12(bseed + 6.6)) * 0.8);
-  vec3 rootCol = field * vec3(0.45, 0.5, 0.38);
+  vec3 tip = field * mix(vec3(1.15, 1.2, 1.1), vec3(1.45, 1.4, 1.1), tone);
+  tip = mix(tip, vec3(0.2, 0.17, 0.08), step(0.94, hash12(bseed + 6.6)) * 0.8);
+  vec3 rootCol = field * vec3(0.45, 0.5, 0.45);
   v_color = mix(rootCol, tip, smoothstep(0.0, 0.7, y)) * (0.9 + 0.2 * hash12(bseed + 3.8));
   v_t = y;
   gl_Position = u_viewProj * vec4(p, 1.0);
@@ -1293,7 +1304,7 @@ void main() {
   // Contra o sol a luz atravessa a folha (verde-amarelada e clara).
   float trans = (max(dot(-N, u_sunDir), 0.0) * 0.45 + pow(max(dot(-V, u_sunDir), 0.0), 3.0) * 0.5) * v_t;
   vec3 albedo = v_color * (1.0 - u_rain * 0.25);
-  vec3 col = albedo * (u_sunColor * (wrap * ao + trans * vec3(0.95, 1.0, 0.6)) * shadow
+  vec3 col = albedo * (u_sunColor * (wrap * ao + trans * vec3(0.9, 1.0, 0.7)) * shadow
                        + u_ambient * ao * (0.6 + 0.4 * Nl.y));
   vec3 H = normalize(V + u_sunDir);
   col += u_sunColor * pow(max(dot(N, H), 0.0), 40.0) * (0.05 + u_rain * 0.3) * shadow * v_t;

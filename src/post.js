@@ -111,21 +111,33 @@ float hash(vec2 p) {
 }
 
 void main() {
-  vec3 hdr = (texture(u_scene, v_uv).rgb + texture(u_rays, v_uv).rgb * u_raysStrength) * u_exposure;
+  // Raios de sol com um borrão leve (apaga o pontilhado do raio em meia resolução).
+  vec2 rt = 1.5 / vec2(textureSize(u_rays, 0));
+  vec3 rays = texture(u_rays, v_uv).rgb * 0.4
+            + (texture(u_rays, v_uv + vec2(rt.x, rt.y)).rgb + texture(u_rays, v_uv - vec2(rt.x, rt.y)).rgb
+             + texture(u_rays, v_uv + vec2(rt.x, -rt.y)).rgb + texture(u_rays, v_uv - vec2(rt.x, -rt.y)).rgb) * 0.15;
+  vec3 hdr = (texture(u_scene, v_uv).rgb + rays * u_raysStrength) * u_exposure;
   hdr += texture(u_bloom, v_uv).rgb * u_bloomStrength;
   hdr *= u_tint;
   hdr *= 1.0 + u_lightning * 0.3;
 
-  vec3 col = aces(hdr);
-  // Saturação e contraste.
+  // Para a tela (gama sRGB). Saturação e contraste vêm depois, no espaço da
+  // tela: feitos antes, em luz linear, tiravam uns 3% de tudo e apagavam o
+  // azul e o vermelho das cores escuras (verde puro na grama e nas folhas).
+  vec3 lin = aces(hdr);
+  // Sombras levemente frias e luzes levemente quentes (ideia do World Turtle,
+  // de crossps, licença MIT): devolve um pouco de azul às sombras.
+  float l0 = dot(lin, vec3(0.2126, 0.7152, 0.0722));
+  lin += vec3(-0.004, 0.002, 0.012) * (1.0 - smoothstep(0.0, 0.38, l0));
+  lin *= mix(vec3(1.0), vec3(1.035, 1.0, 0.945), smoothstep(0.22, 0.9, l0));
+  vec3 col = pow(max(lin, 0.0), vec3(1.0 / 2.2));
   float lum = dot(col, vec3(0.2126, 0.7152, 0.0722));
-  col = mix(vec3(lum), col, u_saturation);
+  col = max(mix(vec3(lum), col, u_saturation), 0.0);
   col = clamp((col - 0.5) * u_contrast + 0.5, 0.0, 1.0);
   // Vinheta: cantos um pouco mais escuros.
   vec2 d = v_uv - 0.5;
   col *= 1.0 - u_vignette * smoothstep(0.25, 0.85, dot(d, d) * 2.2);
-  // Para a tela (gama sRGB) com um pouco de ruído para não formar faixas.
-  col = pow(col, vec3(1.0 / 2.2));
+  // Um pouco de ruído para não formar faixas.
   col += (hash(gl_FragCoord.xy + fract(u_time) * 100.0) - 0.5) / 255.0;
   o_color = vec4(col, dot(col, vec3(0.299, 0.587, 0.114)));
 }
@@ -164,6 +176,44 @@ void main() {
 }
 `;
 
+// Nuvens sem granulado: cada quadro o raio das nuvens começa num ponto
+// diferente; aqui o resultado novo é suavizado e somado aos quadros
+// anteriores (reprojetados pela direção do olhar, já que as nuvens estão
+// longe). O histórico é limitado à faixa dos vizinhos para não deixar rastro.
+const CLOUD_RESOLVE_FS = `${HEADER}
+uniform sampler2D u_raw;
+uniform sampler2D u_hist;
+uniform vec2 u_texel;
+uniform mat4 u_invViewProj;
+uniform mat4 u_prevViewProj;
+uniform vec3 u_cameraPos;
+uniform vec3 u_prevCameraPos;
+uniform float u_blend;
+void main() {
+  vec4 sum = vec4(0.0);
+  vec4 lo = vec4(1e9);
+  vec4 hi = vec4(-1e9);
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec4 s = texture(u_raw, v_uv + vec2(float(i), float(j)) * u_texel);
+      float w = (i == 0 ? 2.0 : 1.0) * (j == 0 ? 2.0 : 1.0);
+      sum += s * w;
+      lo = min(lo, s);
+      hi = max(hi, s);
+    }
+  }
+  vec4 cur = sum / 16.0;
+  vec4 p = u_invViewProj * vec4(v_uv * 2.0 - 1.0, 1.0, 1.0);
+  vec3 dir = normalize(p.xyz / p.w - u_cameraPos);
+  vec4 q = u_prevViewProj * vec4(u_prevCameraPos + dir * 4000.0, 1.0);
+  vec2 puv = q.xy / q.w * 0.5 + 0.5;
+  bool inside = q.w > 0.0 && all(greaterThanEqual(puv, vec2(0.0))) && all(lessThanEqual(puv, vec2(1.0)));
+  float a = inside ? u_blend : 1.0;
+  vec4 h = clamp(texture(u_hist, puv), lo, hi);
+  o_color = mix(h, cur, a);
+}
+`;
+
 const BLOOM_LEVELS = 5;
 
 export class PostProcess {
@@ -175,6 +225,9 @@ export class PostProcess {
     this.up = new Program(gl, VS, UP_FS, 'pós.amplia');
     this.composite = new Program(gl, VS, COMPOSITE_FS, 'pós.cor');
     this.fxaa = new Program(gl, VS, FXAA_FS, 'pós.fxaa');
+    this.cloudResolve = new Program(gl, VS, CLOUD_RESOLVE_FS, 'pós.nuvens');
+    this.cloudIndex = 0;
+    this.cloudHistoryValid = false;
     this.width = 0;
     this.height = 0;
     this.targets = null;
@@ -188,7 +241,7 @@ export class PostProcess {
     const gl = this.gl;
     if (this.targets) {
       const t = this.targets;
-      [t.hdr, t.copy, t.ldr, t.clouds, t.rays, ...t.bloom].forEach((rt) => rt.dispose());
+      [t.hdr, t.copy, t.ldr, t.clouds, ...t.cloudHist, t.rays, ...t.bloom].forEach((rt) => rt.dispose());
     }
     this.width = width;
     this.height = height;
@@ -210,9 +263,11 @@ export class PostProcess {
         internalFormat: gl.RGBA8, type: gl.UNSIGNED_BYTE,
       }),
       clouds: createRenderTarget(gl, cw, ch, hdrOpts),
+      cloudHist: [createRenderTarget(gl, cw, ch, hdrOpts), createRenderTarget(gl, cw, ch, hdrOpts)],
       rays: createRenderTarget(gl, Math.max(1, width >> 1), Math.max(1, height >> 1), hdrOpts),
       bloom,
     };
+    this.cloudHistoryValid = false;
     // Começa sem raios de sol (preto) até o primeiro passe.
     this.clear(this.targets.rays, [0, 0, 0, 1]);
   }
@@ -227,6 +282,27 @@ export class PostProcess {
 
   get cloudTarget() {
     return this.targets.clouds;
+  }
+
+  // Junta as nuvens deste quadro com as dos anteriores. Devolve a textura final.
+  resolveClouds({ invViewProj, prevViewProj, cameraPos, prevCameraPos, reset }) {
+    const { clouds, cloudHist } = this.targets;
+    const src = cloudHist[this.cloudIndex];
+    this.cloudIndex = 1 - this.cloudIndex;
+    const dst = cloudHist[this.cloudIndex];
+    const fresh = reset || !this.cloudHistoryValid || !prevViewProj;
+    this.pass(dst, this.cloudResolve, {
+      u_raw: clouds.color,
+      u_hist: src.color,
+      u_texel: [1 / clouds.width, 1 / clouds.height],
+      u_invViewProj: invViewProj,
+      u_prevViewProj: prevViewProj || invViewProj,
+      u_cameraPos: cameraPos,
+      u_prevCameraPos: prevCameraPos || cameraPos,
+      u_blend: fresh ? 1 : 0.14,
+    });
+    this.cloudHistoryValid = true;
+    return dst.color;
   }
 
   get raysTarget() {

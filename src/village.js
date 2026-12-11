@@ -755,13 +755,13 @@ function addTree(b, x, y, z, rand) {
     b.beam(from, [c[0] * 0.8, c[1] - 0.3, c[2] * 0.8], 0.12, 5, MAT.BARK, 0.04);
   }
   for (const [c, r] of centers) {
-    const cards = Math.round(16 + r * 13);
+    const cards = Math.round(24 + r * 17);
     for (let i = 0; i < cards; i++) {
       // Ponto no cacho, mais perto da superfície que do centro.
       let d = [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1];
       const len = Math.hypot(d[0], d[1], d[2]) || 1;
       d = d.map((v) => v / len);
-      const t = 0.35 + 0.65 * Math.pow(rand(), 0.45);
+      const t = 0.3 + 0.6 * Math.pow(rand(), 0.55);
       const p = [c[0] + d[0] * r * t, c[1] + d[1] * r * t * 0.8, c[2] + d[2] * r * t];
       // Normal da copa inteira (bola achatada) neste ponto.
       const o = [p[0] - crown[0], (p[1] - crown[1]) * 1.3, p[2] - crown[2]];
@@ -772,7 +772,7 @@ function addTree(b, x, y, z, rand) {
       const shade = (0.45 + 0.55 * inner) * (0.8 + 0.25 * (nrm[1] * 0.5 + 0.5)) * (0.85 + rand() * 0.3);
       b.color = [base[0] * shade, base[1] * shade, base[2] * shade];
       // Cartão com orientação qualquer.
-      const size = 0.8 + rand() * 0.45;
+      const size = 0.85 + rand() * 0.5;
       const ax = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
       let ay = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
       const dt = ax[0] * ay[0] + ax[1] * ay[1] + ax[2] * ay[2];

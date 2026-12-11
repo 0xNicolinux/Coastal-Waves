@@ -73,6 +73,10 @@ materiais ficam em `assets/textures/` e os personagens em `assets/characters/`
 
 - Personagens: [KayKit Adventurers 2.0](https://kaylousberg.com) por Kay Lousberg,
   licença CC0 (`assets/characters/KayKit_Adventurers_2.0_FREE/License.txt`).
+- Ideias adaptadas do [World Turtle](https://github.com/crossps/world-turtle-3js)
+  (Copyright (c) 2026 crossps, licença MIT): o peso da luz dentro das nuvens e
+  o tom frio nas sombras e quente nas luzes. Aviso da licença MIT em
+  `LICENSES/world-turtle-MIT.txt`.
 
 ## Como abrir
 

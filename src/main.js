@@ -309,6 +309,8 @@ function main() {
   // ------------------------------------------------------------ laço principal
   let last = performance.now();
   let time = 0;
+  let cloudFrame = 0;
+  const prevCloudView = { viewProj: null, eye: null };
   let fpsAcc = 0;
   let fpsFrames = 0;
 
@@ -411,7 +413,16 @@ function main() {
       u_invViewProj: camera.invViewProj,
       u_steps: quality.clouds.steps,
       u_lightSteps: quality.clouds.light,
+      u_frameJitter: (cloudFrame++ * 0.6180339887) % 1,
     });
+    const cloudTex = post.resolveClouds({
+      invViewProj: camera.invViewProj,
+      prevViewProj: prevCloudView.viewProj,
+      cameraPos: camera.eye,
+      prevCameraPos: prevCloudView.eye,
+    });
+    prevCloudView.viewProj = Float32Array.from(camera.viewProj);
+    prevCloudView.eye = [...camera.eye];
 
     // ---------------------------------------------------------- cena em HDR
     const target = post.sceneTarget;
@@ -426,7 +437,7 @@ function main() {
     gl.depthMask(false);
     gl.disable(gl.BLEND);
     progs.sky.use().set({
-      ...common, u_invViewProj: camera.invViewProj, u_clouds: post.cloudTarget.color, u_cloudsOn: 1,
+      ...common, u_invViewProj: camera.invViewProj, u_clouds: cloudTex, u_cloudsOn: 1,
     });
     fullscreen.draw();
 
@@ -448,9 +459,14 @@ function main() {
     // Grama: anel de perto (denso e fino) e anel de longe (começa onde o outro acaba).
     const { near, far } = quality.grass;
     const nearR = (near.n * near.s) / 2;
+    // O anel de perto vai ficando ralo e de folhas mais largas até chegar na
+    // densidade do anel de longe, para não aparecer um degrau entre os dois.
+    const thinTo = (near.s / far.s) ** 2;
     for (const [ring, inner] of [[near, 0], [far, nearR]]) {
+      const isNear = inner === 0;
       progs.grass.use().set({
         ...common, u_gridN: ring.n, u_spacing: ring.s, u_radius: (ring.n * ring.s) / 2, u_inner: inner, u_bladeWidth: ring.w,
+        u_thinTo: isNear ? thinTo : 1, u_widthTo: isNear ? far.w / near.w : 1,
       });
       grassMesh.draw(ring.n * ring.n);
     }
