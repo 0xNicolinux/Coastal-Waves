@@ -496,8 +496,20 @@ function main() {
     town.update(dt, time, settings.hour, env.u_rain, camera.eye);
     characters.setAgents(town.instances);
 
-    const shoreDist = island.distanceAt(camera.eye[0], camera.eye[2]);
+    const [ex, , ez] = camera.eye;
+    const shoreDist = island.distanceAt(ex, ez);
+    // Direção da praia mais próxima, no espaço da câmera, para o som.
+    const gx = island.distanceAt(ex + 6, ez) - island.distanceAt(ex - 6, ez);
+    const gz = island.distanceAt(ex, ez + 6) - island.distanceAt(ex, ez - 6);
+    const gl2 = Math.hypot(gx, gz) || 1;
+    const toShore = Math.sign(shoreDist) || 1;
+    const sx = (-toShore * gx) / gl2;
+    const sz = (-toShore * gz) / gl2;
+    const yaw = camera.state.yaw;
+    const surfPan = (sx * Math.cos(yaw) - sz * Math.sin(yaw)) * smoothstep(5, 60, Math.abs(shoreDist));
     audio.update(dt, {
+      surfPan,
+      rain: env.u_rain,
       shoreProximity: 1 - smoothstep(20, 400, Math.abs(shoreDist)),
       wind: settings.wind + settings.storm * 6,
       storm: settings.storm,
