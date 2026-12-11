@@ -712,7 +712,7 @@ void main() {
 // Rotas dos barcos que velejam: cada um gira em volta de um ponto no mar.
 // Usado pelos barcos (PROPS_VS) e por quem vai sentado neles (CHAR_VS).
 const ROUTES = `
-uniform vec4 u_routes[4]; // centro (x, z), velocidade angular (rad/s), 0
+uniform vec4 u_routes[4]; // centro (x, z), velocidade angular (rad/s), adernamento
 float routeAngle(int r) { return u_routes[r - 1].z * u_time; }
 vec2 routeMove(vec2 p, int r) {
   vec4 R = u_routes[r - 1];
@@ -842,9 +842,14 @@ void main() {
     vec2 rollDir = vec2(cos(rollA), sin(rollA));
     float roll = sin(u_time * (0.9 + 0.5 * bseed) + bseed * 20.0) * (0.035 + 0.05 * u_storm);
     g += rollDir * roll;
+    // Quem veleja aderna para sotavento, mais com rajada.
+    if (route > 0) g -= wind * u_routes[route - 1].w * (0.75 + 0.25 * min(gust, 1.6));
     vec2 off = p.xz - c;
+    float yl = p.y;
     p.y += (h0 + (hx + hz + hx2 + hz2) * 0.25) * 0.5 + dot(off, g);
-    n = normalize(n + vec3(-g.x, 0.0, -g.y) * n.y);
+    // Gira de verdade (ângulo pequeno): mastro e casaria inclinam junto.
+    p.xz -= g * yl;
+    n = normalize(vec3(n.x - g.x * n.y, n.y + dot(n.xz, g), n.z - g.y * n.y));
   }
 
   v_world = p;
@@ -1161,6 +1166,20 @@ void main() {
     if (texOn(9)) albedo = texTint(9, planarUV(v_rest, N) / 0.7, albedo);
     else albedo *= 0.9 + 0.1 * vnoise(v_rest.xy * 3.0 + v_rest.zz);
     specAmount = 0.03;
+    if (v_mat == 12) {
+      // Vela de jangada: panos costurados, ripas atravessadas, remendos e
+      // a barra de baixo encardida de sal e de mão.
+      float vy = v_rest.y;
+      float panel = abs(fract(vy / 0.42 + 0.5) - 0.5) * 0.42;
+      albedo *= 1.0 - 0.18 * (1.0 - smoothstep(0.004, 0.012, panel));
+      float batten = abs(fract(vy / 1.26 + 0.25) - 0.5) * 1.26;
+      albedo = mix(albedo, vec3(0.35, 0.27, 0.19), (1.0 - smoothstep(0.02, 0.035, batten)) * 0.85);
+      vec2 pc = floor(v_rest.xz * 1.3 + vec2(vy * 1.7, vy * 0.9));
+      float patchMask = step(0.93, hash12(pc + 7.0));
+      albedo *= mix(1.0, 0.82 + 0.25 * hash12(pc + 3.0), patchMask);
+      float grime = 1.0 - smoothstep(0.6, 1.8, vy);
+      albedo *= 1.0 - 0.22 * grime * (0.6 + 0.4 * vnoise(v_rest.xz * 5.0 + vy * 3.0));
+    }
   }
 
   if (twoSided && dot(Ngeo, V) < 0.0) Ngeo = -Ngeo;

@@ -721,6 +721,12 @@ export function buildProps(island, seed = 5) {
     const theta = BAY_ANGLE + (rand() - 0.5) * 0.55;
     const [x, z] = at(theta, -(45 + rand() * 90));
     if (heightAt(x, z) > -1.5) continue;
+    // Longe dos outros barcos e da ponta do cais, para não encavalar.
+    if (boats.some((bt) => Math.hypot(bt.x - x, bt.z - z) < 14)) {
+      rand();
+      rand();
+      continue;
+    }
     boats.push({ x, z, ang: rand() * Math.PI * 2, len: 5.5 + rand() * 4 });
   }
   boats.forEach((bt, i) => {
@@ -767,7 +773,7 @@ export function buildProps(island, seed = 5) {
     }
     return true;
   };
-  const addRoute = (speed) => {
+  const addRoute = (speed, heel = 0) => {
     for (let tries = 0; tries < 80; tries++) {
       const theta = BAY_ANGLE + (rand() - 0.5) * 0.5;
       const [cx, cz] = at(theta, -(200 + rand() * 120));
@@ -775,7 +781,7 @@ export function buildProps(island, seed = 5) {
       if (!circleOk(cx, cz, r)) continue;
       const dir = rand() < 0.5 ? 1 : -1;
       const phi = rand() * Math.PI * 2;
-      routes.push({ cx, cz, r, w: (dir * speed) / r, x: cx + Math.cos(phi) * r, z: cz + Math.sin(phi) * r, ang: phi + (dir > 0 ? 0 : Math.PI) });
+      routes.push({ cx, cz, r, heel, w: (dir * speed) / r, x: cx + Math.cos(phi) * r, z: cz + Math.sin(phi) * r, ang: phi + (dir > 0 ? 0 : Math.PI) });
       return routes.length;
     }
     return 0;
@@ -793,7 +799,7 @@ export function buildProps(island, seed = 5) {
       -jang.ang + (rand() - 0.5) * 0.6, 2, rand() + route * 10, jang.x, jang.z]);
   };
   for (let i = 0; i < 3; i++) {
-    const route = addRoute(2.4 + rand() * 1.2);
+    const route = addRoute(2.4 + rand() * 1.2, 0.11);
     if (!route) break;
     const R = routes[route - 1];
     const first = b.e.length;
@@ -1170,7 +1176,7 @@ export function buildProps(island, seed = 5) {
     lampHeight,
     routes: new Float32Array(Array.from({ length: 16 }, (_, i) => {
       const R = routes[i >> 2];
-      return R ? [R.cx, R.cz, R.w, 0][i & 3] : 0;
+      return R ? [R.cx, R.cz, R.w, R.heel][i & 3] : 0;
     })),
     chimneys: new Float32Array(chimneys.flat()),
     villageCenter: at(BAY_ANGLE, 40),
@@ -1322,6 +1328,17 @@ function addBoat(b, { x, z, ang, len, fenders = false, anchor = false, canopy = 
     b.box(-W * 0.31, D + 0.6, -len * 0.22 + cl - 0.02, W * 0.31, D + 1.1, -len * 0.22 + cl + 0.01, MAT.HULL);
     b.color = [0.3, 0.25, 0.2];
     b.beam([0, D + 1.45, -len * 0.1], [0, D + len * 0.6, -len * 0.1], 0.06, 5, MAT.HULL, 0.035);
+    // Flâmula no topo do mastro, tremulando (pano solto na ponta).
+    const fy = D + len * 0.6 - 0.05;
+    const fz = -len * 0.1 - 0.03;
+    b.color = [0.9, 0.15, 0.12];
+    const fl = [0, 0, 1];
+    b.aux = 0;
+    b.vertex([0, fy, fz], fl, MAT.SAIL, 0, 0);
+    b.vertex([0, fy - 0.32, fz], fl, MAT.SAIL, 0, 0);
+    b.aux = 1;
+    b.vertex([0.02, fy - 0.16, fz - 0.75], fl, MAT.SAIL, 0, 0);
+    b.aux = 0;
   }
   // Verdugo: friso de madeira ao longo da borda, dos dois lados.
   b.color = [color[0] * 0.55, color[1] * 0.55, color[2] * 0.55];
@@ -1411,6 +1428,15 @@ function addJangada(b, { x, z, ang, len }, sailColor) {
   const boomFoot = [0, deck + 0.9, len * 0.17];
   const boomEnd = [0.15, deck + 0.75, -len * 0.42];
   b.beam(boomFoot, boomEnd, 0.04, 5, MAT.HULL);
+  // Leme de tábua na popa e a cana que o mestre segura.
+  b.color = [0.4, 0.3, 0.2];
+  b.box(-0.03, -0.85, -len / 2 - 0.55, 0.03, deck + 0.25, -len / 2 - 0.12, MAT.HULL);
+  b.beam([0, deck + 0.2, -len / 2 - 0.15], [0.05, deck + 0.45, -len * 0.3], 0.03, 4, MAT.HULL);
+  // Samburá (cesto de peixe) e a pedra da poita amarrada no banco.
+  b.color = [0.62, 0.5, 0.3];
+  b.frustum(0.32, -len * 0.05, deck, deck + 0.38, 0.16, 0.2, 7, MAT.HULL);
+  b.color = [0.45, 0.44, 0.42];
+  b.dome(-0.35, deck, len * 0.3, 0.16, 6, 3, MAT.HULL);
   b.setTransform();
   for (let k = first; k < b.e.length; k += 4) {
     b.e[k + 1] = x;
