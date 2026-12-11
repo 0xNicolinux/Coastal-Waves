@@ -1393,7 +1393,8 @@ void main() {
     albedo *= 1.0 - 0.3 * seam;
     // Tinta gasta: lascas que mostram a madeira, mais na borda e na proa.
     float wearZone = smoothstep(0.15, 0.75, hy) * 0.6 + 0.4;
-    float chips = fbm3(v_rest * vec3(7.0, 10.0, 7.0) + bseed * 31.0);
+    // fbm3 só aceita vec2: a altura entra somada ao plano do casco.
+    float chips = fbm3(v_rest.xz * 7.0 + v_rest.y * 10.0 + bseed * 31.0);
     float chipMask = smoothstep(0.7, 0.73, chips + 0.14 * wearZone - 0.1 - 0.06 * (bseed - 0.5)) * side;
     vec3 bareWood = vec3(0.42, 0.32, 0.22) * (0.8 + 0.3 * vnoise(v_rest.xz * 9.0 + hy * 30.0));
     albedo = mix(albedo, bareWood, chipMask * 0.85);
