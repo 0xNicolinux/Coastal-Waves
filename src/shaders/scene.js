@@ -680,6 +680,21 @@ void main() {
 // (posição e ângulo sorteados). 1 dentro de uma folha, 0 fora (o resto do
 // cartão é recortado). Só duas contas por pixel; perto da borda do
 // cartão há menos folhas, para não aparecer a quina do quadrado.
+// Rotas dos barcos que velejam: cada um gira em volta de um ponto no mar.
+// Usado pelos barcos (PROPS_VS) e por quem vai sentado neles (CHAR_VS).
+const ROUTES = `
+uniform vec4 u_routes[4]; // centro (x, z), velocidade angular (rad/s), 0
+float routeAngle(int r) { return u_routes[r - 1].z * u_time; }
+vec2 routeMove(vec2 p, int r) {
+  vec4 R = u_routes[r - 1];
+  float a = R.z * u_time;
+  float c = cos(a);
+  float s = sin(a);
+  vec2 d = p - R.xy;
+  return R.xy + vec2(d.x * c - d.y * s, d.x * s + d.y * c);
+}
+`;
+
 const LEAF_MASK = `
 float leafMask(vec2 uv, float seed) {
   for (int g = 0; g < 3; g++) {
@@ -716,6 +731,7 @@ ${ENV_UNIFORMS}
 ${NOISE}
 ${SHORE}
 ${OCEAN_SAMPLERS}
+${ROUTES}
 in vec3 a_position;
 in vec3 a_normal;
 in vec3 a_color;
@@ -753,20 +769,45 @@ void main() {
     float phase = a_extra.w + p.x * 0.03;
     p.xz += wind * (a_extra.z + 2.0) * 0.035 * gust * (0.6 + 0.4 * sin(u_time * 1.1 + phase));
   }
+  // Barcos: em w vai a rota (dezenas) e, nas velas, a folga do pano (0 a 1).
+  int route = 0;
+  float slack = a_extra.w;
+  if (mat == 10 || mat == 12) {
+    route = int(floor(a_extra.w / 10.0 + 1e-3));
+    slack = a_extra.w - float(route) * 10.0;
+  }
   if (mat == 12) {
-    // Vela de jangada: tremula com o vento, mais na borda solta (peso em w).
+    // Vela de jangada: tremula com o vento, mais na borda solta.
     float flap = sin(u_time * (3.5 + gust * 2.5) + p.y * 1.1 + p.x * 0.6 + p.z * 0.6);
-    p += n * flap * 0.1 * a_extra.w * (0.5 + gust);
+    p += n * flap * 0.1 * slack * (0.5 + gust);
   }
   if (mat == 10 || mat == 12) {
     // Barco: sobe, desce e inclina com a água no seu centro (guardado em u, v).
+    // Os que velejam andam pela rota (giram em volta de um ponto no mar).
     vec2 c = a_extra.yz;
+    if (route > 0) {
+      float a = routeAngle(route);
+      p.xz = routeMove(p.xz, route);
+      c = routeMove(c, route);
+      float ca = cos(a);
+      float sa = sin(a);
+      n.xz = vec2(n.x * ca - n.z * sa, n.x * sa + n.z * ca);
+    }
+    // Inclinação pelas ondas medida numa base do tamanho de um barco, com
+    // um balanço próprio de cada barco (bordo a bordo) por cima.
     float h0 = seaHeight(c);
-    float hx = seaHeight(c + vec2(1.5, 0.0));
-    float hz = seaHeight(c + vec2(0.0, 1.5));
-    vec2 g = vec2(hx - h0, hz - h0) / 1.5;
+    float hx = seaHeight(c + vec2(2.5, 0.0));
+    float hz = seaHeight(c + vec2(0.0, 2.5));
+    float hx2 = seaHeight(c - vec2(2.5, 0.0));
+    float hz2 = seaHeight(c - vec2(0.0, 2.5));
+    vec2 g = vec2(hx - hx2, hz - hz2) / 5.0;
+    float bseed = hash12(floor(c * 0.37));
+    float rollA = bseed * 6.2831853;
+    vec2 rollDir = vec2(cos(rollA), sin(rollA));
+    float roll = sin(u_time * (0.9 + 0.5 * bseed) + bseed * 20.0) * (0.035 + 0.05 * u_storm);
+    g += rollDir * roll;
     vec2 off = p.xz - c;
-    p.y += h0 + dot(off, g);
+    p.y += (h0 + (hx + hz + hx2 + hz2) * 0.25) * 0.5 + dot(off, g);
     n = normalize(n + vec3(-g.x, 0.0, -g.y) * n.y);
   }
 
@@ -1326,6 +1367,7 @@ ${ENV_UNIFORMS}
 ${NOISE}
 ${SHORE}
 ${OCEAN_SAMPLERS}
+${ROUTES}
 in vec3 a_position;
 in vec3 a_normal;
 in vec4 a_extra;
@@ -1358,6 +1400,8 @@ void main() {
   int part = int(a_extra.x + 0.5);
   float type = a_instance2.x;
   float ph = a_instance2.y;
+  int route = int(floor(ph / 10.0 + 1e-3));
+  ph -= float(route) * 10.0;
   float seed = fract(ph * 7.13 + a_instance.x * 0.013 + a_instance.z * 0.007);
   vec3 p = a_position;
   vec3 n = a_normal;
@@ -1383,13 +1427,18 @@ void main() {
     armR = sin(w) * 0.35;
     base.y = terrainSample(base.xz).r + abs(cos(w)) * 0.03;
     if (part == 7) p = vec3(0.0); // quem passeia não leva vara
-  } else if (type < 1.5) {
-    // Pescador em pé no cais, segurando a vara.
+  } else if (type < 1.5 || type > 2.5) {
+    // Pescador em pé no cais, segurando a vara (e quem conversa ou trabalha).
     armR = -1.15 + 0.06 * sin(u_time * 0.9 + ph * 6.0);
     armL = -0.85 + 0.05 * sin(u_time * 0.9 + ph * 6.0);
   } else {
     // Sentado no barco: sobe e desce com a água no centro do barco.
     vec2 c = a_instance2.zw;
+    if (route > 0) {
+      base.xz = routeMove(base.xz, route);
+      c = routeMove(c, route);
+      heading -= routeAngle(route);
+    }
     float h0 = seaHeight(c);
     float hx = seaHeight(c + vec2(1.5, 0.0));
     float hz = seaHeight(c + vec2(0.0, 1.5));
@@ -1488,6 +1537,7 @@ ${ENV_UNIFORMS}
 ${NOISE}
 ${SHORE}
 ${OCEAN_SAMPLERS}
+${ROUTES}
 in vec3 a_position;
 in vec4 a_normal;
 in vec2 a_uv;
@@ -1497,13 +1547,23 @@ in vec4 a_instance;
 in vec4 a_instance2;
 uniform mat4 u_viewProj;
 uniform highp sampler2D u_animTex;
-uniform vec4 u_clips[7];  // início, quadros, velocidade a pé (m/s), 0
+uniform vec4 u_clips[11];  // início, quadros, velocidade a pé (m/s), 0
 uniform float u_fps;
 uniform float u_walkRate;
 out vec3 v_world;
 out vec3 v_normal;
 out vec2 v_uv;
 out float v_rod;
+
+// Clipes (mesma ordem de CLIP_ORDER em characters.js)
+const int PARADO = 0;
+const int PARADO2 = 1;
+const int MEXENDO = 5;
+const int SENTADO = 6;
+const int JOGANDO = 7;
+const int PEGANDO = 8;
+const int USANDO = 9;
+const int CORRENDO = 10;
 
 mat4 bone(int j, int f) {
   vec4 r0 = texelFetch(u_animTex, ivec2(j * 3, f), 0);
@@ -1520,41 +1580,127 @@ vec3 rotY(vec3 v, float a) {
   float s = sin(a);
   return vec3(v.x * c + v.z * s, v.y, -v.x * s + v.z * c);
 }
+float clipLen(int c) { return u_clips[c].y / u_fps; }
 
 void main() {
   float type = a_instance2.x;
   float ph = a_instance2.y;
+  int route = int(floor(ph / 10.0 + 1e-3));
+  ph -= float(route) * 10.0;
   float seed = fract(ph * 7.13 + a_instance.x * 0.013 + a_instance.z * 0.007);
   vec3 base = a_instance.xyz;
   float heading = a_instance.w;
-  int clip = 0;
+  int clip = PARADO;
   float rate = 1.0;
+  float tClip = u_time + ph * 20.0; // tempo dentro do clipe (s)
+  bool rod = false;
+  // Quem fica em casa: à noite e na chuva boa parte some da rua, cada um numa hora.
+  float stayHome = 0.0;
+
   if (type < 0.5) {
-    // Andando de um lado para o outro, no passo da animação (o pé não escorrega).
-    clip = 2 + int(seed * 2.99);
+    // Andarilho: anda um trecho, para um pouco para olhar em volta e segue,
+    // ida e volta pelo caminho. Uns poucos correm (sem parar).
+    bool runner = seed < 0.1;
+    clip = runner ? CORRENDO : 2 + int(fract(seed * 3.7) * 2.99);
     rate = u_walkRate;
     float speed = u_clips[clip].z * rate;
     float L = a_instance2.z;
-    float cyc = fract(u_time * speed / (2.0 * L) + ph);
-    float s = cyc < 0.5 ? cyc * 2.0 * L : (2.0 - cyc * 2.0) * L;
-    base.xz += vec2(sin(heading), cos(heading)) * s;
+    float walkT = 6.0 + 10.0 * fract(seed * 11.3);
+    float pauseT = runner ? 0.0 : 2.0 + 5.0 * fract(seed * 5.3);
+    float P = walkT + pauseT;
+    float tt = u_time + ph * P * 4.0;
+    float k = floor(tt / P);
+    float lt = tt - k * P;
+    float dist = (k * walkT + min(lt, walkT)) * speed;
+    float cyc = fract(dist / (2.0 * L));
+    float sAlong = cyc < 0.5 ? cyc * 2.0 * L : (2.0 - cyc * 2.0) * L;
+    base.xz += vec2(sin(heading), cos(heading)) * sAlong;
     if (cyc >= 0.5) heading += 3.14159265;
+    if (lt > walkT) {
+      // parado: respira ou olha em volta (vira um pouco)
+      clip = fract(seed * 9.1) < 0.5 ? PARADO : PARADO2;
+      rate = 1.0;
+      tClip = lt - walkT;
+      heading += sin(lt * 0.7 + seed * 6.0) * 0.6 * smoothstep(0.0, 1.0, lt - walkT);
+    } else {
+      tClip = lt + ph * 3.0;
+    }
     base.y = terrainSample(base.xz).r;
+    stayHome = max(u_night * 0.7, u_rain * 0.85);
   } else if (type < 1.5) {
-    // Pescador em pé: parado, respirando, com a vara.
-    clip = seed < 0.6 ? 0 : 1;
-  } else {
-    // Sentado no barco: sobe e desce com a água no centro do barco.
-    clip = 6;
+    // Pescador no cais: parado com a vara e, de tempos em tempos, lança a linha.
+    rod = true;
+    float P = 9.0 + 8.0 * seed;
+    float lt = mod(u_time + ph * P, P);
+    if (lt < clipLen(JOGANDO)) {
+      clip = JOGANDO;
+      tClip = lt;
+    } else {
+      clip = seed < 0.6 ? PARADO : PARADO2;
+    }
+    stayHome = u_rain > 0.6 ? 0.8 : 0.0;
+  } else if (type < 2.5) {
+    // Sentado no barco: sobe e desce com a água no centro do barco, que pode
+    // estar velejando numa rota.
+    clip = SENTADO;
+    rod = true;
     vec2 c = a_instance2.zw;
+    if (route > 0) {
+      base.xz = routeMove(base.xz, route);
+      c = routeMove(c, route);
+      heading -= routeAngle(route);
+      rod = false;
+    }
     float h0 = seaHeight(c);
     float hx = seaHeight(c + vec2(1.5, 0.0));
     float hz = seaHeight(c + vec2(0.0, 1.5));
     vec2 g = vec2(hx - h0, hz - h0) / 1.5;
     base.y += h0 + dot(base.xz - c, g);
+  } else if (type < 3.5) {
+    // Conversando em roda: parado, e de vez em quando gesticula.
+    float P = 6.0 + 6.0 * seed;
+    float lt = mod(u_time + ph * P, P);
+    if (lt < clipLen(MEXENDO) * 1.0 && fract(seed * 3.3) < 0.8) {
+      clip = MEXENDO;
+      tClip = lt;
+    } else {
+      clip = fract(seed * 5.7) < 0.5 ? PARADO : PARADO2;
+    }
+    base.y = terrainSample(base.xz).r;
+    stayHome = max(u_night * 0.6, u_rain * 0.9);
+  } else if (type < 4.5) {
+    // Na barraca da feira: mexe nas coisas, pega, arruma. Fecha à noite.
+    float P = clipLen(USANDO) * 2.0 + clipLen(PEGANDO) + 3.0;
+    float lt = mod(u_time + ph * P, P);
+    if (lt < clipLen(USANDO) * 2.0) { clip = USANDO; tClip = lt; }
+    else if (lt < clipLen(USANDO) * 2.0 + clipLen(PEGANDO)) { clip = PEGANDO; tClip = lt - clipLen(USANDO) * 2.0; }
+    else clip = PARADO;
+    base.y = terrainSample(base.xz).r;
+    stayHome = max(u_night * 0.9, u_rain * 0.7);
+  } else {
+    // Pescador de rede na beira da praia: lança a tarrafa, espera e puxa.
+    float P = clipLen(JOGANDO) + 4.0 + clipLen(PEGANDO) * 2.0 + 2.0;
+    float lt = mod(u_time + ph * P, P);
+    if (lt < clipLen(JOGANDO)) { clip = JOGANDO; tClip = lt; }
+    else if (lt < clipLen(JOGANDO) + 4.0) clip = PARADO2;
+    else if (lt < clipLen(JOGANDO) + 4.0 + clipLen(PEGANDO) * 2.0) { clip = PEGANDO; tClip = lt - clipLen(JOGANDO) - 4.0; }
+    else clip = PARADO;
+    base.y = terrainSample(base.xz).r;
+    stayHome = max(u_night * 0.8, u_rain * 0.8);
   }
+
+  if (fract(seed * 17.7) < stayHome) {
+    // foi para casa: todos os vértices fora da tela
+    v_world = vec3(0.0);
+    v_normal = vec3(0.0, 1.0, 0.0);
+    v_uv = vec2(0.0);
+    v_rod = 0.0;
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    return;
+  }
+
   vec4 cl = u_clips[clip];
-  float fr = fract(u_time * rate * u_fps / cl.y + ph) * cl.y;
+  float fr = fract(tClip * rate * u_fps / cl.y) * cl.y;
   float fi = floor(fr);
   int f0 = int(cl.x + fi);
   int f1 = int(cl.x + mod(fi + 1.0, cl.y));
@@ -1564,7 +1710,7 @@ void main() {
   vec3 n = mat3(M) * a_normal.xyz;
   v_rod = a_uv.x < 0.25 ? 1.0 : 0.0;
   // Só os pescadores levam a vara.
-  if (v_rod > 0.5 && type < 0.5) p = vec3(0.0);
+  if (v_rod > 0.5 && !rod) p = vec3(0.0);
   p *= 0.94 + 0.12 * fract(seed * 13.7);
   v_world = base + rotY(p, heading);
   v_normal = rotY(n, heading);
@@ -1603,5 +1749,124 @@ void main() {
   col += albedo * lighthouseLight(v_world, N);
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));
+}
+`;
+
+// ---------------------------------------------------------------- gaivotas
+// Cada gaivota voa em círculo sobre a enseada, batendo as asas e planando.
+// a_extra: lado e posição ao longo da asa (-1 ponta esquerda, 0 corpo, 1 ponta direita).
+// a_instance = centro do círculo (xyz) e raio; a_instance2 = (velocidade angular, fase, fase das asas, tamanho).
+export const BIRD_VS = `${HEADER}
+${ENV_UNIFORMS}
+in vec3 a_position;
+in float a_extra;
+in vec3 a_color;
+in vec4 a_instance;
+in vec4 a_instance2;
+uniform mat4 u_viewProj;
+out vec3 v_world;
+out vec3 v_color;
+out float v_up;
+
+void main() {
+  float w = a_instance2.x;
+  float phi = a_instance2.y + w * u_time;
+  // Bate as asas por uns segundos e plana outros tantos.
+  float glide = smoothstep(-0.2, 0.4, sin(u_time * 0.35 + a_instance2.z * 3.0));
+  float flap = sin(u_time * 9.0 + a_instance2.z * 6.28) * (1.0 - glide);
+  vec3 p = a_position * a_instance2.w;
+  float span = abs(a_extra);
+  p.y += (flap * 0.75 + glide * 0.18) * span * span * a_instance2.w + flap * 0.12 * span * a_instance2.w;
+  // inclina para dentro da curva
+  float bank = -0.35 * sign(w);
+  float cb = cos(bank);
+  float sb = sin(bank);
+  p.xy = vec2(p.x * cb - p.y * sb, p.x * sb + p.y * cb);
+  float a = phi + (w > 0.0 ? 0.0 : 3.14159265);
+  float c = cos(a);
+  float s = sin(a);
+  vec3 world = vec3(p.x * c - p.z * s, p.y, p.x * s + p.z * c);
+  vec3 center = a_instance.xyz + vec3(cos(phi), 0.0, sin(phi)) * a_instance.w;
+  center.y += sin(phi * 2.0 + a_instance2.z * 5.0) * 2.5;
+  v_world = center + world;
+  v_color = a_color;
+  v_up = 0.6 + 0.4 * (1.0 - span) + flap * 0.2;
+  gl_Position = u_viewProj * vec4(v_world, 1.0);
+}
+`;
+
+export const BIRD_FS = `${HEADER}
+${ENV_UNIFORMS}
+${NOISE}
+in vec3 v_world;
+in vec3 v_color;
+in float v_up;
+out vec4 o_color;
+${SKY}
+void main() {
+  vec3 col = v_color * (u_sunColor * (0.35 + 0.5 * max(u_sunDir.y, 0.0)) * v_up + u_ambient * 1.3);
+  col += v_color * lighthouseLight(v_world, normalize(u_lampPos - v_world)) * 0.6;
+  col = applyFog(col, v_world);
+  o_color = vec4(col, length(u_cameraPos - v_world));
+}
+`;
+
+// ---------------------------------------------------------------- fumaça das chaminés
+// Baforadas que sobem e o vento leva. Não há dados por instância: o número da
+// instância diz de qual chaminé (u_chimneys) e qual baforada da fila.
+export const SMOKE_VS = `${HEADER}
+${ENV_UNIFORMS}
+in vec2 a_position; // canto do cartão (-1..1)
+uniform mat4 u_viewProj;
+uniform vec4 u_chimneys[32]; // topo da chaminé (xyz) e semente
+uniform int u_puffs;
+uniform vec3 u_camRight;
+uniform vec3 u_camUp;
+out vec2 v_uv;
+out float v_alpha;
+out vec3 v_world;
+out float v_seed;
+
+void main() {
+  int ci = gl_InstanceID / u_puffs;
+  int k = gl_InstanceID - ci * u_puffs;
+  vec4 ch = u_chimneys[ci];
+  float life = 9.0;
+  float age = fract(u_time / life + float(k) / float(u_puffs) + ch.w);
+  // Cada casa acende o fogão numa hora; à noite e no frio da chuva, mais casas.
+  float slot = floor(u_time / life + float(k) / float(u_puffs) + ch.w);
+  float on = step(fract(ch.w * 13.7 + floor(slot / 14.0) * 0.371), 0.45 + 0.35 * max(u_night, u_rain));
+  vec3 wind = vec3(u_windDir.x, 0.0, u_windDir.y) * (0.8 + u_windSpeed * 0.35);
+  float seed = fract(sin(float(gl_InstanceID) * 12.9898 + ch.w * 78.233) * 43758.5453);
+  vec3 p = ch.xyz + vec3(0.0, age * (5.0 - min(u_windSpeed, 10.0) * 0.25), 0.0) + wind * age * age * 4.5;
+  p.xz += vec2(sin(age * 5.0 + seed * 6.28), cos(age * 4.0 + seed * 9.0)) * age * 0.7;
+  float size = (0.35 + age * 2.4) * (0.8 + seed * 0.4);
+  p += (u_camRight * a_position.x + u_camUp * a_position.y) * size;
+  v_world = p;
+  v_uv = a_position;
+  v_seed = seed;
+  v_alpha = on * smoothstep(0.0, 0.08, age) * (1.0 - age) * (1.0 - u_rain * 0.4);
+  gl_Position = on > 0.5 ? u_viewProj * vec4(p, 1.0) : vec4(2.0, 2.0, 2.0, 1.0);
+}
+`;
+
+export const SMOKE_FS = `${HEADER}
+${ENV_UNIFORMS}
+${NOISE}
+in vec2 v_uv;
+in float v_alpha;
+in vec3 v_world;
+in float v_seed;
+out vec4 o_color;
+${SKY}
+void main() {
+  float r = length(v_uv);
+  float n = vnoise(v_uv * 2.2 + v_seed * 17.0 + u_time * 0.15) * 0.5 + 0.5;
+  float a = smoothstep(1.0, 0.25, r + (n - 0.5) * 0.6) * v_alpha * 0.32;
+  if (a < 0.003) discard;
+  vec3 col = vec3(0.78, 0.77, 0.75) * (u_ambient * 1.5 + u_sunColor * 0.45 * (0.6 + 0.4 * v_uv.y));
+  col += lighthouseLight(v_world, normalize(u_lampPos - v_world)) * 0.4;
+  col = applyFog(col, v_world);
+  o_color = vec4(col, a);
 }
 `;

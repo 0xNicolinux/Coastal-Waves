@@ -341,3 +341,55 @@ export function grassTuftGeometry(blades = 7, segments = 3) {
   }
   return { positions: new Float32Array(pos), indices: new Uint16Array(idx) };
 }
+
+// Gaivota pequena e simples: corpo, cabeça, cauda e duas asas em dois trechos.
+// O "extra" de cada vértice diz onde ele está na envergadura (-1 a 1), para o
+// shader dobrar as asas. Comprimento ~1 (o shader multiplica pelo tamanho).
+export function gullGeometry() {
+  const p = [];
+  const e = [];
+  const c = [];
+  const WHITE = [0.92, 0.92, 0.9];
+  const GRAY = [0.62, 0.64, 0.67];
+  const BLACK = [0.08, 0.08, 0.09];
+  const YELLOW = [0.9, 0.7, 0.2];
+  const tri = (a, b, d, col, ea = 0, eb = 0, ed = 0) => {
+    for (const [v, ex] of [[a, ea], [b, eb], [d, ed]]) {
+      p.push(...v);
+      e.push(ex);
+      c.push(...col);
+    }
+  };
+  const both = (a, b, d, col, ea, eb, ed) => {
+    tri(a, b, d, col, ea, eb, ed);
+    tri(a, d, b, col, ea, ed, eb);
+  };
+  // corpo: losango alongado (+z é a frente)
+  const nose = [0, 0.02, 0.5];
+  const tail = [0, 0.02, -0.5];
+  const top = [0, 0.1, 0];
+  const bot = [0, -0.07, 0];
+  const l = [-0.09, 0, 0.05];
+  const r = [0.09, 0, 0.05];
+  for (const [a, b] of [[l, top], [top, r], [r, bot], [bot, l]]) {
+    both(nose, a, b, WHITE, 0, 0, 0);
+    both(tail, a, b, WHITE, 0, 0, 0);
+  }
+  both([0, 0.02, 0.5], [0.02, 0.0, 0.62], [-0.02, 0.0, 0.62], YELLOW, 0, 0, 0);
+  // asas: trecho de dentro (cinza) e ponta (preta)
+  for (const s of [-1, 1]) {
+    const root0 = [s * 0.06, 0.04, 0.16];
+    const root1 = [s * 0.06, 0.04, -0.1];
+    const mid0 = [s * 0.5, 0.05, 0.12];
+    const mid1 = [s * 0.5, 0.05, -0.14];
+    const tip = [s * 0.95, 0.04, -0.12];
+    const tip0 = [s * 0.8, 0.05, 0.04];
+    both(root0, mid0, mid1, GRAY, 0.05 * s, 0.5 * s, 0.5 * s);
+    both(root0, mid1, root1, GRAY, 0.05 * s, 0.5 * s, 0.05 * s);
+    both(mid0, tip0, mid1, GRAY, 0.5 * s, 0.8 * s, 0.5 * s);
+    both(tip0, tip, mid1, BLACK, 0.8 * s, 1.0 * s, 0.5 * s);
+  }
+  const extras = new Float32Array(e);
+  extras.size = 1;
+  return { positions: new Float32Array(p), extras, colors: new Float32Array(c) };
+}

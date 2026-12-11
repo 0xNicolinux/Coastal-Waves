@@ -13,7 +13,8 @@ import { rng } from './math.js';
 
 const DIR = 'assets/characters/';
 // Ordem dos clipes no shader (u_clips): igual à do personagens.json.
-const CLIP_ORDER = ['Parado', 'Parado2', 'Andando', 'Andando2', 'Andando3', 'Mexendo', 'Sentado'];
+const CLIP_ORDER = ['Parado', 'Parado2', 'Andando', 'Andando2', 'Andando3', 'Mexendo', 'Sentado',
+  'Jogando', 'Pegando', 'Usando', 'Correndo'];
 // Quantas vezes mais rápido que a animação original os andarilhos caminham.
 export const WALK_RATE = 1.3;
 

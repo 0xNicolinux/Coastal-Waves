@@ -76,6 +76,34 @@
    "duration": 1.0667,
    "loop": true,
    "speed": 0.0
+  },
+  "Jogando": {
+   "start": 279,
+   "frames": 41,
+   "duration": 1.3667,
+   "loop": true,
+   "speed": 0.0
+  },
+  "Pegando": {
+   "start": 320,
+   "frames": 39,
+   "duration": 1.3,
+   "loop": true,
+   "speed": 0.0
+  },
+  "Usando": {
+   "start": 359,
+   "frames": 48,
+   "duration": 1.6,
+   "loop": true,
+   "speed": 0.0
+  },
+  "Correndo": {
+   "start": 407,
+   "frames": 24,
+   "duration": 0.8,
+   "loop": true,
+   "speed": 1.435
   }
  },
  "models": [
@@ -155,7 +183,7 @@
  "textureSize": 512,
  "animation": {
   "offset": 1294072,
-  "frames": 279,
+  "frames": 431,
   "joints": 23
  }
 }

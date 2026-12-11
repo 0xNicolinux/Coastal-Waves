@@ -6,7 +6,7 @@ import {
 } from './gl.js';
 import { OceanFFT, defaultCascades } from './ocean-fft.js';
 import { generateIsland, packTerrain } from './island.js';
-import { beamGeometry, grassTuftGeometry } from './geometry.js';
+import { beamGeometry, grassTuftGeometry, gullGeometry } from './geometry.js';
 import { buildProps, personGeometry } from './village.js';
 import { MaterialTextures } from './textures.js';
 import { Characters } from './characters.js';
@@ -28,19 +28,19 @@ const QUALITY = {
     fft: 128, grid: 160, terrain: 256, shadow: 1024, shadowEvery: 0, ssr: 0, dpr: 1, rain: 5000,
     clouds: { width: 240, steps: 18, light: 2 }, rays: 0, tex: 512,
     grass: { near: { n: 56, s: 0.14, w: 0.004 }, far: { n: 64, s: 0.5, w: 0.009 } },
-    pom: { steps: 0, dist: 0 }, people: 18,
+    pom: { steps: 0, dist: 0 }, people: 32, birds: 8, puffs: 6,
   },
   media: {
     fft: 256, grid: 256, terrain: 512, shadow: 2048, shadowEvery: 3, ssr: 16, dpr: 1.5, rain: 12000,
     clouds: { width: 440, steps: 32, light: 4 }, rays: 16, tex: 1024,
     grass: { near: { n: 110, s: 0.11, w: 0.0032 }, far: { n: 130, s: 0.34, w: 0.007 } },
-    pom: { steps: 12, dist: 30 }, people: Infinity,
+    pom: { steps: 12, dist: 30 }, people: Infinity, birds: 24, puffs: 10,
   },
   alta: {
     fft: 256, grid: 384, terrain: 640, shadow: 2048, shadowEvery: 1, ssr: 32, dpr: 2, rain: 20000,
     clouds: { width: 640, steps: 48, light: 5 }, rays: 24, tex: 1024,
     grass: { near: { n: 150, s: 0.09, w: 0.003 }, far: { n: 180, s: 0.28, w: 0.006 } },
-    pom: { steps: 24, dist: 45 }, people: Infinity,
+    pom: { steps: 24, dist: 45 }, people: Infinity, birds: 24, puffs: 12,
   },
 };
 const MAX_RAIN = 20000;
@@ -118,6 +118,8 @@ function main() {
     people: new Program(gl, S.PEOPLE_VS, S.PEOPLE_FS, 'pessoas'),
     peopleShadow: new Program(gl, S.PEOPLE_VS, S.DEPTH_FS, 'sombra das pessoas'),
     chars: new Program(gl, S.CHAR_VS, S.CHAR_FS, 'personagens'),
+    birds: new Program(gl, S.BIRD_VS, S.BIRD_FS, 'gaivotas'),
+    smoke: new Program(gl, S.SMOKE_VS, S.SMOKE_FS, 'fumaça'),
     charsShadow: new Program(gl, S.CHAR_VS, S.DEPTH_FS, 'sombra dos personagens'),
   };
 
@@ -140,6 +142,22 @@ function main() {
     const instances = props.people;
     instances.size = 8;
     return new Mesh(gl, { ...personGeometry(), instances });
+  })();
+  const birdMesh = (() => {
+    const instances = props.birds;
+    instances.size = 8;
+    return new Mesh(gl, { ...gullGeometry(), instances });
+  })();
+  // Topo das chaminés (até 32) para a fumaça: xyz e uma semente por casa.
+  const chimneyCount = Math.min(32, props.chimneys.length / 3);
+  const chimneys = new Float32Array(32 * 4);
+  for (let i = 0; i < chimneyCount; i++) {
+    chimneys.set([props.chimneys[i * 3], props.chimneys[i * 3 + 1], props.chimneys[i * 3 + 2], (i * 0.6180339887) % 1], i * 4);
+  }
+  const smokeMesh = (() => {
+    const positions = new Float32Array([-1, -1, 1, -1, 1, 1, -1, 1]);
+    positions.size = 2;
+    return new Mesh(gl, { positions, indices: new Uint16Array([0, 1, 2, 0, 2, 3]), instanceCount: 32 * 12 });
   })();
   const beamMesh = new Mesh(gl, beamGeometry());
   const quad = (() => {
@@ -370,7 +388,7 @@ function main() {
         gl.clear(gl.DEPTH_BUFFER_BIT);
         gl.enable(gl.POLYGON_OFFSET_FILL);
         gl.polygonOffset(1.5, 3.0);
-        const shadowCommon = { ...env, ...oceanTextures, u_time: time, u_cameraPos: camera.eye, u_viewProj: shadowState.viewProj };
+        const shadowCommon = { ...env, ...oceanTextures, u_routes: props.routes, u_time: time, u_cameraPos: camera.eye, u_viewProj: shadowState.viewProj };
         progs.terrainShadow.use().set({ ...shadowCommon, u_meshSize: TERRAIN_MESH_SIZE });
         terrainMesh.draw();
         progs.propsShadow.use().set(shadowCommon);
@@ -388,6 +406,7 @@ function main() {
 
     const common = {
       ...env,
+      u_routes: props.routes,
       u_time: time,
       u_cameraPos: camera.eye,
       u_viewProj: camera.viewProj,
@@ -456,6 +475,9 @@ function main() {
       progs.people.use().set({ ...common, ...oceanTextures });
       peopleMesh.draw();
     }
+    // Gaivotas sobre a enseada.
+    progs.birds.use().set(common);
+    birdMesh.draw(Math.min(quality.birds, birdMesh.instanceCount));
     // Grama: anel de perto (denso e fino) e anel de longe (começa onde o outro acaba).
     const { near, far } = quality.grass;
     const nearR = (near.n * near.s) / 2;
@@ -499,6 +521,17 @@ function main() {
         u_power: env.u_beamPower * 6,
       });
       quad.draw();
+    }
+
+    // Fumaça das chaminés (transparente: não escreve profundidade nem mexe no alfa).
+    if (chimneyCount > 0) {
+      gl.blendFuncSeparate(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE);
+      const v = camera.view;
+      progs.smoke.use().set({
+        ...common, u_chimneys: chimneys, u_puffs: quality.puffs,
+        u_camRight: [v[0], v[4], v[8]], u_camUp: [v[1], v[5], v[9]],
+      });
+      smokeMesh.draw(chimneyCount * quality.puffs);
     }
 
     // Chuva

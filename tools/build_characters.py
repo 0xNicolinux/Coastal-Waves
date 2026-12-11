@@ -39,6 +39,10 @@ CLIPS = [
     ('Andando3', 'MovementBasic', 'Walking_C', True),
     ('Mexendo', 'General', 'Interact', True),
     ('Sentado', 'General', 'Idle_A', True),  # pernas dobradas por este script
+    ('Jogando', 'General', 'Throw', True),  # pescador lançando a rede ou a linha
+    ('Pegando', 'General', 'PickUp', True),  # puxando a rede, pegando coisas
+    ('Usando', 'General', 'Use_Item', True),  # trabalhando na barraca
+    ('Correndo', 'MovementBasic', 'Running_A', True),  # correndo da chuva
 ]
 FPS = 30
 # Os KayKit têm cerca de 2,25 unidades de altura (cabeça grande, pernas curtas);
@@ -226,7 +230,7 @@ def main():
             frames.append(np.stack([m[:3, :4] for m in mats]))
         # Velocidade da caminhada: quanto o pé de apoio anda para trás.
         zs = np.array([[f[0][2], f[1][2]] for f in feet]) * scale
-        speed = float((zs.max(0) - zs.min(0)).mean() * 2 / dur) if 'Andando' in name else 0.0
+        speed = float((zs.max(0) - zs.min(0)).mean() * 2 / dur) if ('Andando' in name or 'Correndo' in name) else 0.0
         clips[name] = {'start': start, 'frames': n, 'duration': round(n / FPS, 4), 'loop': loop,
                        'speed': round(speed, 3)}
         print(f'{name:9s} {source:10s} {n:3d} quadros  velocidade {speed:.2f} m/s')

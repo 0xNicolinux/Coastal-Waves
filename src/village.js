@@ -38,11 +38,13 @@ const STREETS = [
   [14, 21], // orla
   [33.5, 37.5], // rua de trás 1
   [49.5, 53.5], // rua de trás 2
+  [65.5, 69.5], // rua de trás 3
 ];
 const ROWS = [
   { center: 27.5, depth: 9, span: 0.36 },
   { center: 43.5, depth: 9, span: 0.32 },
-  { center: 59.5, depth: 9, span: 0.24 },
+  { center: 59.5, depth: 9, span: 0.3 },
+  { center: 75.5, depth: 8.5, span: 0.24 },
 ];
 const VILLAGE_SPAN = 0.38; // metade da largura da vila, em radianos
 const PLAZA = { half: 0.055, inner: 21, outer: 52 };
@@ -74,7 +76,7 @@ export function buildProps(island, seed = 5) {
     const dTheta = angleDiff(theta, BAY_ANGLE);
     if (Math.abs(dTheta) > VILLAGE_SPAN + 0.03) return false;
     for (const [a, c] of STREETS) if (inland > a && inland < c) return true;
-    if (inland > 10 && inland < 70) {
+    if (inland > 10 && inland < 82) {
       for (const t of crossStreets) if (arcGap(theta, t, inland, 2.4)) return true;
     }
     if (Math.abs(dTheta) < PLAZA.half && inland > PLAZA.inner && inland < PLAZA.outer) return true;
@@ -84,7 +86,8 @@ export function buildProps(island, seed = 5) {
   // ------------------------------------------------------------------ casas
   const footprints = []; // [x, z, raio] para não pôr árvores em cima
 
-  function house(theta, inland, width, depth, floors, wallColor, roofColor, houseSeed) {
+  const chimneys = []; // topo das chaminés (de onde sai fumaça)
+  function house(theta, inland, width, depth, floors, wallColor, roofColor, houseSeed, opts = {}) {
     const [x, z] = at(theta, inland);
     const ang = facingSea(theta);
     // Altura do chão: o ponto mais alto da planta, para a casa não "afundar".
@@ -111,7 +114,39 @@ export function buildProps(island, seed = 5) {
     b.box(x0, gMin - floorY - 1.0, z0, x1, wallH, z1, MAT.WALL, { vBase: 0, top: false });
     const peak = Math.min(depth * 0.32, 3.2);
     b.gable(x0, x1, z0, z1, wallH, peak, 0.45, MAT.WALL, 0, wallColor, roofColor);
-    footprints.push([x, z, Math.hypot(width, depth) / 2 + 1.5]);
+    // Varanda na frente (lado do mar): piso de tábuas, esteios e telhadinho.
+    if (opts.porch) {
+      const pw = width * (0.55 + rand() * 0.3);
+      const pd = 1.7;
+      const px0 = -pw / 2 + (rand() - 0.5) * (width - pw) * 0.6;
+      const px1 = px0 + pw;
+      b.color = [0.42, 0.31, 0.21];
+      b.box(px0, gMin - floorY - 0.6, z1, px1, 0.02, z1 + pd, MAT.WOOD);
+      b.color = [0.93, 0.92, 0.88];
+      const posts = Math.max(2, Math.round(pw / 2.4) + 1);
+      for (let i = 0; i < posts; i++) {
+        const tx = px0 + 0.15 + (pw - 0.3) * (i / (posts - 1));
+        b.box(tx - 0.08, 0, z1 + pd - 0.24, tx + 0.08, 2.55, z1 + pd - 0.08, MAT.PLAIN);
+      }
+      // guarda-corpo baixo entre os esteios do meio
+      b.box(px0 + 0.1, 0.85, z1 + pd - 0.2, px1 - 0.1, 0.93, z1 + pd - 0.12, MAT.PLAIN);
+      b.color = roofColor;
+      b.quad([px0 - 0.2, 2.62, z1 + pd + 0.3], [px1 + 0.2, 2.62, z1 + pd + 0.3], [px1 + 0.2, 2.95, z1], [px0 - 0.2, 2.95, z1],
+        MAT.ROOF, [[0, 0], [pw + 0.4, 0], [pw + 0.4, pd + 0.3], [0, pd + 0.3]]);
+      b.color = [0.42, 0.31, 0.21];
+      b.quad([px1 + 0.2, 2.6, z1 + pd + 0.3], [px0 - 0.2, 2.6, z1 + pd + 0.3], [px0 - 0.2, 2.93, z1], [px1 + 0.2, 2.93, z1], MAT.WOOD);
+    }
+    // Chaminé (fogão a lenha) numa das águas, saindo acima da cumeeira.
+    if (opts.chimney) {
+      const cx = (rand() < 0.5 ? -1 : 1) * width * (0.18 + rand() * 0.15);
+      const cz = -depth * 0.12;
+      b.color = [0.7, 0.66, 0.6];
+      b.box(cx - 0.32, wallH - 0.5, cz - 0.32, cx + 0.32, wallH + peak + 0.7, cz + 0.32, MAT.STONE);
+      b.color = [0.3, 0.28, 0.26];
+      b.box(cx - 0.38, wallH + peak + 0.7, cz - 0.38, cx + 0.38, wallH + peak + 0.85, cz + 0.38, MAT.STONE);
+      chimneys.push(b.xf([cx, wallH + peak + 0.9, cz]));
+    }
+    footprints.push([x, z, Math.hypot(width, depth + (opts.porch ? 3.4 : 0)) / 2 + 1.5]);
     b.setTransform();
   }
 
@@ -124,17 +159,42 @@ export function buildProps(island, seed = 5) {
       const r = coast(theta) - row.center;
       const dt = (width + 1.2) / r;
       const mid = theta + dt / 2;
-      const inPlaza = Math.abs(angleDiff(mid, BAY_ANGLE)) < PLAZA.half + 0.02 && row.center < PLAZA.outer + 8;
+      const inPlaza = Math.abs(angleDiff(mid, BAY_ANGLE)) < PLAZA.half + 0.02 && row.center < CHURCH_INLAND + 20;
       const blocked = crossStreets.some((c) => arcGap(mid, c, row.center, width / 2 + 2.6));
-      if (!inPlaza && !blocked && rand() > 0.06) {
+      if (!inPlaza && !blocked && rand() > 0.04) {
         const floors = ri === 0 ? (rand() < 0.45 ? 2 : 1) : (rand() < 0.25 ? 2 : 1);
         const wall = WALL_COLORS[Math.floor(rand() * WALL_COLORS.length)];
         const roof = ROOF_COLORS[Math.floor(rand() * ROOF_COLORS.length)];
-        house(mid, row.center, width, row.depth - rand() * 1.2, floors, wall, roof, rand());
+        const opts = { porch: ri === 0 ? rand() < 0.55 : rand() < 0.2, chimney: rand() < 0.45 };
+        house(mid, row.center, width, row.depth - rand() * 1.2, floors, wall, roof, rand(), opts);
         t += dt;
       } else {
         t += blocked ? 0.012 : dt;
       }
+    }
+  }
+
+  // Sítios no morro atrás da vila: casa, cerca em volta do terreiro e pés de fruta.
+  const yards = []; // [x, z, ângulo, meia largura, meia profundidade] para cercar depois
+  {
+    let sitios = 0;
+    for (let tries = 0; tries < 400 && sitios < 16; tries++) {
+      const theta = BAY_ANGLE + (rand() * 2 - 1) * 0.75;
+      const inland = 95 + rand() * 170;
+      const [x, z] = at(theta, inland);
+      if (distanceAt(x, z) > -60) continue;
+      const e = 6;
+      const gx = (heightAt(x + e, z) - heightAt(x - e, z)) / (2 * e);
+      const gz = (heightAt(x, z + e) - heightAt(x, z - e)) / (2 * e);
+      if (Math.hypot(gx, gz) > 0.22) continue;
+      if (footprints.some(([fx, fz, fr]) => Math.hypot(x - fx, z - fz) < fr + 30)) continue;
+      if (Math.hypot(x - island.lighthouse[0], z - island.lighthouse[2]) < 50) continue;
+      const wall = WALL_COLORS[Math.floor(rand() * WALL_COLORS.length)];
+      const roof = ROOF_COLORS[Math.floor(rand() * ROOF_COLORS.length)];
+      const tw = theta + (rand() - 0.5) * 0.3;
+      house(tw, inland, 6 + rand() * 2.5, 6.5 + rand() * 1.5, 1, wall, roof, rand(), { porch: rand() < 0.6, chimney: rand() < 0.75 });
+      yards.push([x, z, facingSea(tw), 8 + rand() * 4, 8 + rand() * 4]);
+      sitios++;
     }
   }
 
@@ -201,6 +261,24 @@ export function buildProps(island, seed = 5) {
       b.box(1.42, deckY + 4, s - 0.18, 1.78, deckY + 4.4, s + 0.18, MAT.LAMP);
       b.color = [0.12, 0.13, 0.14];
     }
+    // Caixotes, barris e cestos de peixe espalhados pelo cais.
+    for (const [lx, ls, kind] of [[-1.15, 18, 0], [-1.2, 19.1, 0], [-1.1, 33, 1], [-1.25, 47, 0], [-1.2, 48.1, 1],
+      [-0.9, 64, 2], [-7.6, length - 4.5, 1], [-6.6, length - 4.3, 1], [7.4, length - 4.6, 0], [7.5, length - 3.5, 2]]) {
+      if (kind === 0) {
+        b.color = [0.55, 0.42, 0.28].map((c) => c * (0.85 + rand() * 0.25));
+        const sz = 0.32 + rand() * 0.1;
+        b.box(lx - sz, deckY, ls - sz, lx + sz, deckY + sz * 1.5, ls + sz, MAT.WOOD);
+      } else if (kind === 1) {
+        b.color = [0.38, 0.27, 0.18];
+        b.frustum(lx, ls, deckY, deckY + 0.85, 0.3, 0.3, 9, MAT.WOOD, true);
+        b.color = [0.2, 0.2, 0.22];
+        b.frustum(lx, ls, deckY + 0.2, deckY + 0.26, 0.315, 0.315, 9, MAT.METAL);
+        b.frustum(lx, ls, deckY + 0.6, deckY + 0.66, 0.315, 0.315, 9, MAT.METAL);
+      } else {
+        b.color = [0.62, 0.5, 0.3];
+        b.frustum(lx, ls, deckY, deckY + 0.45, 0.32, 0.4, 9, MAT.PLAIN, true);
+      }
+    }
     b.setTransform();
     // Pescadores na ponta do cais (em T) olhando para o mar, e dois na lateral.
     const pierPoint = (lx, ls) => [x + lx * Math.cos(ang) - ls * Math.sin(ang), z + lx * Math.sin(ang) + ls * Math.cos(ang)];
@@ -240,19 +318,78 @@ export function buildProps(island, seed = 5) {
       people.push([px, boat.seatY, pz, -boat.ang + Math.PI / 2 * (rand() < 0.5 ? 1 : -1), 2, rand(), boat.x, boat.z]);
     }
   });
-  // Jangadas velejando e fundeadas na enseada, cada uma com seu jangadeiro.
+  // Rotas de quem veleja: círculos em volta de pontos no mar, conferidos para
+  // ficar sempre em água funda, longe do cais e dos barcos parados.
+  const routes = [];
+  const pierTip = at(BAY_ANGLE + 0.11, -70);
+  const circleOk = (cx, cz, r) => {
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2;
+      const px = cx + Math.cos(a) * r;
+      const pz = cz + Math.sin(a) * r;
+      if (heightAt(px, pz) > -3) return false;
+      if (Math.hypot(px - pierTip[0], pz - pierTip[1]) < 35) return false;
+      if (boats.some((bt) => Math.hypot(bt.x - px, bt.z - pz) < 14)) return false;
+    }
+    return true;
+  };
+  const addRoute = (speed) => {
+    for (let tries = 0; tries < 80; tries++) {
+      const theta = BAY_ANGLE + (rand() - 0.5) * 0.5;
+      const [cx, cz] = at(theta, -(200 + rand() * 120));
+      const r = 70 + rand() * 90;
+      if (!circleOk(cx, cz, r)) continue;
+      const dir = rand() < 0.5 ? 1 : -1;
+      const phi = rand() * Math.PI * 2;
+      routes.push({ cx, cz, r, w: (dir * speed) / r, x: cx + Math.cos(phi) * r, z: cz + Math.sin(phi) * r, ang: phi + (dir > 0 ? 0 : Math.PI) });
+      return routes.length;
+    }
+    return 0;
+  };
+  // Marca a rota nos vértices do barco recém-feito (dezenas do campo w).
+  const tagRoute = (first, route) => {
+    for (let k = first; k < b.e.length; k += 4) b.e[k + 3] += route * 10;
+  };
+
+  // Jangadas: três velejando em volta da enseada e algumas fundeadas.
   const SAILS = [[0.92, 0.9, 0.84], [0.95, 0.93, 0.88], [0.85, 0.35, 0.2], [0.3, 0.5, 0.75], [0.93, 0.8, 0.45]];
+  const jangadeiro = (jang, route) => {
+    const along = -0.3 * jang.len;
+    people.push([jang.x - Math.sin(jang.ang) * along, jang.seatY - 0.3, jang.z + Math.cos(jang.ang) * along,
+      -jang.ang + (rand() - 0.5) * 0.6, 2, rand() + route * 10, jang.x, jang.z]);
+  };
+  for (let i = 0; i < 3; i++) {
+    const route = addRoute(2.4 + rand() * 1.2);
+    if (!route) break;
+    const R = routes[route - 1];
+    const first = b.e.length;
+    const jang = addJangada(b, { x: R.x, z: R.z, ang: R.ang, len: 5.2 + rand() * 1.3 }, SAILS[i % SAILS.length]);
+    tagRoute(first, route);
+    jangadeiro(jang, route);
+  }
+  // Um barco a motor fazendo a volta mais depressa, com o piloto na popa.
+  {
+    const route = addRoute(4.2);
+    if (route) {
+      const R = routes[route - 1];
+      const first = b.e.length;
+      const boat = addBoat(b, { x: R.x, z: R.z, ang: R.ang, len: 6.5 }, HULL_COLORS[1]);
+      tagRoute(first, route);
+      const along = -0.32 * boat.len;
+      people.push([boat.x - Math.sin(boat.ang) * along, boat.seatY, boat.z + Math.cos(boat.ang) * along,
+        -boat.ang, 2, rand() + route * 10, boat.x, boat.z]);
+    }
+  }
   let jangadas = 0;
-  for (let tries = 0; tries < 60 && jangadas < 5; tries++) {
+  for (let tries = 0; tries < 60 && jangadas < 3; tries++) {
     const theta = BAY_ANGLE + (rand() - 0.5) * 0.9;
-    const [jx, jz] = at(theta, -(70 + rand() * 260));
+    const [jx, jz] = at(theta, -(70 + rand() * 200));
     if (heightAt(jx, jz) > -2) continue;
     if (boats.some((bt) => Math.hypot(bt.x - jx, bt.z - jz) < 18)) continue;
-    const jang = addJangada(b, { x: jx, z: jz, ang: rand() * Math.PI * 2, len: 5.2 + rand() * 1.3 }, SAILS[jangadas % SAILS.length]);
+    if (routes.some((R) => Math.abs(Math.hypot(R.cx - jx, R.cz - jz) - R.r) < 16)) continue;
+    const jang = addJangada(b, { x: jx, z: jz, ang: rand() * Math.PI * 2, len: 5.2 + rand() * 1.3 }, SAILS[(jangadas + 3) % SAILS.length]);
     boats.push({ x: jx, z: jz, ang: jang.ang, len: jang.len });
-    const along = -0.3 * jang.len;
-    people.push([jx - Math.sin(jang.ang) * along, jang.seatY - 0.3, jz + Math.cos(jang.ang) * along,
-      -jang.ang + (rand() - 0.5) * 0.6, 2, rand(), jx, jz]);
+    jangadeiro(jang, 0);
     jangadas++;
   }
 
@@ -277,6 +414,127 @@ export function buildProps(island, seed = 5) {
     walk(theta, 2.5 + rand() * 5, 20 + rand() * 40, rand() < 0.5 ? 1 : -1);
   }
 
+  // ------------------------------------------------------------------ orla e praça
+  // Postes de luz e bancos na beira da rua da orla, virados para o mar.
+  for (let t = -VILLAGE_SPAN + 0.02; t < VILLAGE_SPAN; t += 0.03) {
+    const theta = BAY_ANGLE + t;
+    if (Math.abs(angleDiff(theta, BAY_ANGLE + 0.11)) < 0.02) continue; // entrada do cais
+    const [x, z] = at(theta, 13.9);
+    b.setTransform(x, heightAt(x, z), z, facingSea(theta));
+    b.aux = 0;
+    b.color = [0.12, 0.13, 0.14];
+    b.frustum(0, 0, -0.3, 4.3, 0.09, 0.06, 6, MAT.METAL);
+    b.beam([0, 4.2, 0], [0, 4.35, 0.75], 0.04, 4, MAT.METAL);
+    b.color = [0.95, 0.85, 0.6];
+    b.box(-0.17, 3.95, 0.6, 0.17, 4.3, 0.95, MAT.LAMP);
+    // banco entre um poste e outro
+    const [bx, bz] = at(theta + 0.015, 12.9);
+    if (rand() < 0.7) {
+      b.setTransform(bx, heightAt(bx, bz), bz, facingSea(theta + 0.015));
+      b.color = [0.45, 0.32, 0.2];
+      b.box(-0.9, 0.42, -0.22, 0.9, 0.48, 0.22, MAT.WOOD);
+      b.box(-0.9, 0.55, -0.27, 0.9, 0.85, -0.22, MAT.WOOD);
+      b.color = [0.15, 0.15, 0.16];
+      for (const sx of [-0.75, 0.75]) b.box(sx - 0.04, -0.2, -0.22, sx + 0.04, 0.42, 0.2, MAT.METAL);
+    }
+  }
+  b.setTransform();
+
+  // Feira na praça: barracas de lona dos dois lados, com o feirante atrás.
+  const STALL_COLORS = [[0.85, 0.25, 0.18], [0.2, 0.45, 0.75], [0.95, 0.75, 0.2], [0.25, 0.6, 0.35], [0.92, 0.9, 0.85]];
+  const GOODS = [[0.9, 0.5, 0.1], [0.85, 0.15, 0.1], [0.95, 0.85, 0.2], [0.35, 0.6, 0.2], [0.6, 0.35, 0.55], [0.8, 0.8, 0.78]];
+  let stallN = 0;
+  for (const side of [-1, 1]) {
+    for (let inland = PLAZA.inner + 5; inland < PLAZA.outer - 4; inland += 6.5) {
+      const theta = BAY_ANGLE + side * 0.034;
+      const [x, z] = at(theta, inland);
+      const y = heightAt(x, z);
+      const ang = side > 0 ? theta + Math.PI : theta; // frente da barraca para o meio da praça
+      b.setTransform(x, y, z, ang);
+      b.aux = 0;
+      b.color = [0.35, 0.27, 0.2];
+      for (const [px, pz] of [[-1.4, -1], [1.4, -1], [-1.4, 1], [1.4, 1]]) {
+        b.box(px - 0.05, -0.2, pz - 0.05, px + 0.05, pz > 0 ? 2.3 : 2.6, pz + 0.05, MAT.WOOD);
+      }
+      b.color = [0.5, 0.38, 0.26];
+      b.box(-1.4, 0.8, 0.3, 1.4, 0.9, 1.05, MAT.WOOD);
+      b.box(-1.35, 0, 0.95, 1.35, 0.8, 1.0, MAT.WOOD);
+      // mercadoria em montinhos
+      for (let g = 0; g < 5; g++) {
+        b.color = GOODS[Math.floor(rand() * GOODS.length)];
+        const gx = -1.1 + g * 0.55;
+        b.dome(gx, 0.9, 0.68, 0.22, 6, 2, MAT.PLAIN);
+      }
+      // lona listrada
+      const c0 = STALL_COLORS[stallN % STALL_COLORS.length];
+      for (let k = 0; k < 6; k++) {
+        b.color = k % 2 === 0 ? c0 : [0.95, 0.94, 0.9];
+        const xa = -1.6 + k * (3.2 / 6);
+        const xb = xa + 3.2 / 6;
+        b.quad([xa, 2.3, 1.35], [xb, 2.3, 1.35], [xb, 2.65, -1.2], [xa, 2.65, -1.2], MAT.PLAIN);
+        b.quad([xb, 2.29, 1.35], [xa, 2.29, 1.35], [xa, 2.64, -1.2], [xb, 2.64, -1.2], MAT.PLAIN);
+      }
+      b.setTransform();
+      // feirante atrás da mesa, olhando para a frente da barraca
+      const fx = x + Math.sin(ang) * 0.4;
+      const fz = z - Math.cos(ang) * 0.4;
+      people.push([fx, 0, fz, headingOf(-Math.sin(ang), Math.cos(ang)), 4, rand(), 0, 0]);
+      footprints.push([x, z, 2.2]);
+      stallN++;
+    }
+  }
+
+  // Varais de rede secando na areia, perto dos barcos.
+  for (let i = 0; i < 6; i++) {
+    const theta = BAY_ANGLE + (rand() - 0.5) * 0.6;
+    const [x, z] = at(theta, 5 + rand() * 3);
+    if (Math.abs(angleDiff(theta, BAY_ANGLE + 0.11)) < 0.03) continue;
+    const y = heightAt(x, z);
+    const ang = facingSea(theta) + Math.PI / 2 + (rand() - 0.5) * 0.4;
+    b.setTransform(x, y, z, ang);
+    b.aux = 0;
+    const w = 2.5 + rand() * 1.5;
+    b.color = [0.36, 0.28, 0.2];
+    for (const sx of [-w / 2, w / 2]) b.frustum(sx, 0, -0.3, 1.8, 0.05, 0.04, 5, MAT.WOOD);
+    b.beam([-w / 2 - 0.1, 1.75, 0], [w / 2 + 0.1, 1.75, 0], 0.035, 4, MAT.WOOD);
+    // a rede pendurada: dois panos caindo do varal, um pouco abertos
+    b.color = rand() < 0.5 ? [0.2, 0.32, 0.36] : [0.45, 0.25, 0.18];
+    const hang = 1.1 + rand() * 0.4;
+    for (const dz of [0.18, -0.18]) {
+      b.quad([-w / 2 + 0.1, 1.74, 0], [w / 2 - 0.1, 1.74, 0], [w / 2 - 0.25, 1.74 - hang, dz], [-w / 2 + 0.25, 1.74 - hang, dz], MAT.PLAIN);
+      b.quad([w / 2 - 0.1, 1.74, 0], [-w / 2 + 0.1, 1.74, 0], [-w / 2 + 0.25, 1.74 - hang, dz], [w / 2 - 0.25, 1.74 - hang, dz], MAT.PLAIN);
+    }
+    b.setTransform();
+  }
+
+  // Rodas de conversa na orla e na praça, cada um virado para o meio da roda.
+  const circle = (theta, inland, n) => {
+    const [cx, cz] = at(theta, inland);
+    const a0 = rand() * Math.PI * 2;
+    for (let k = 0; k < n; k++) {
+      const a = a0 + (k / n) * Math.PI * 2 + (rand() - 0.5) * 0.4;
+      const px = cx + Math.cos(a) * 0.85;
+      const pz = cz + Math.sin(a) * 0.85;
+      people.push([px, 0, pz, headingOf(cx - px, cz - pz), 3, rand(), 0, 0]);
+    }
+  };
+  circle(BAY_ANGLE + 0.012, PLAZA.inner + 14, 3);
+  circle(BAY_ANGLE - 0.018, PLAZA.inner + 24, 2);
+  for (let i = 0; i < 4; i++) circle(BAY_ANGLE + (rand() * 2 - 1) * (VILLAGE_SPAN - 0.08), 16 + rand() * 4, 2 + Math.floor(rand() * 2));
+  // Pescadores de tarrafa com os pés na água, virados para o mar.
+  for (let i = 0; i < 4; i++) {
+    const theta = BAY_ANGLE + (rand() * 2 - 1) * (VILLAGE_SPAN + 0.15);
+    if (Math.abs(angleDiff(theta, BAY_ANGLE + 0.11)) < 0.03) continue;
+    const [px, pz] = at(theta, -0.5 - rand() * 1.5);
+    people.push([px, 0, pz, headingOf(Math.cos(theta), Math.sin(theta)) + (rand() - 0.5) * 0.4, 5, rand(), 0, 0]);
+  }
+  // Mais gente nas ruas de trás.
+  for (let i = 0; i < 8; i++) {
+    const theta = BAY_ANGLE + (rand() * 2 - 1) * (ROWS[1].span - 0.06);
+    const street = STREETS[1 + (i % 2)];
+    walk(theta, (street[0] + street[1]) / 2 + (rand() - 0.5) * 2, 12 + rand() * 18, rand() < 0.5 ? 1 : -1);
+  }
+
   // ------------------------------------------------------------------ farol
   const [lhx, lhy, lhz] = island.lighthouse;
   const lampHeight = addLighthouse(b, lhx, lhy, lhz);
@@ -297,7 +555,7 @@ export function buildProps(island, seed = 5) {
       const theta = Math.atan2(z, x);
       const inland = coast(theta) - r;
       // r: rua calçada
-      if (Math.abs(angleDiff(theta, BAY_ANGLE)) < VILLAGE_SPAN + 0.05 && inland > 8 && inland < 80) {
+      if (Math.abs(angleDiff(theta, BAY_ANGLE)) < VILLAGE_SPAN + 0.05 && inland > 8 && inland < 90) {
         if (isStreet(theta, inland)) mask[k] = 255;
       }
       // g: trilha de terra até o farol
@@ -375,12 +633,112 @@ export function buildProps(island, seed = 5) {
     trees++;
   }
 
+  // Moitas: na borda da mata, nos quintais e no pé dos morros.
+  let bushes = 0;
+  for (let tries = 0; tries < 8000 && bushes < 360; tries++) {
+    const x = (rand() - 0.5) * 1100;
+    const z = (rand() - 0.5) * 1100;
+    const d = distanceAt(x, z);
+    if (d > -14) continue;
+    const patch = shape.noise(x / 140 + 7.1, z / 140 - 3.3) + 0.35 * shape.noise(x / 40, z / 40);
+    if (patch < -0.25 && rand() < 0.7) continue;
+    if (occupied(x, z, 1.5)) continue;
+    addBush(b, x, heightAt(x, z), z, rand);
+    bushes++;
+  }
+  // Pedras: na beira da água em volta da ilha e soltas nos morros.
+  let rocks = 0;
+  for (let tries = 0; tries < 6000 && rocks < 140; tries++) {
+    const theta = rand() * Math.PI * 2;
+    const beach = rand() < 0.65;
+    const inland = beach ? -2 + rand() * 8 : 30 + rand() * 200;
+    const [x, z] = at(theta, inland);
+    if (beach && Math.abs(angleDiff(theta, BAY_ANGLE)) < VILLAGE_SPAN + 0.1) continue; // praia da vila limpa
+    if (occupied(x, z, 2)) continue;
+    addRock(b, x, heightAt(x, z), z, (beach ? 0.4 : 0.6) + rand() * (beach ? 1.1 : 1.6), rand);
+    rocks++;
+  }
+  // Cerca de estacas em volta dos sítios, com uma abertura na frente, e pés de fruta no quintal.
+  for (const [x, z, ang, hw, hd] of yards) {
+    const c = Math.cos(ang);
+    const s = Math.sin(ang);
+    const P = (lx, lz) => [x + lx * c - lz * s, z + lx * s + lz * c];
+    const corners = [[-hw, -hd], [hw, -hd], [hw, hd], [1.6, hd], [-1.6, hd], [-hw, hd], [-hw, -hd]];
+    for (let k = 0; k < corners.length - 1; k++) {
+      if (k === 3) continue; // porteira
+      const [ax, az] = corners[k];
+      const [bx, bz] = corners[k + 1];
+      const n = Math.max(1, Math.round(Math.hypot(bx - ax, bz - az) / 2.5));
+      let prev = null;
+      for (let i = 0; i <= n; i++) {
+        const [px, pz] = P(ax + (bx - ax) * (i / n), az + (bz - az) * (i / n));
+        const py = heightAt(px, pz);
+        b.setTransform(px, py, pz, 0);
+        b.color = [0.4, 0.31, 0.22];
+        b.frustum(0, 0, -0.3, 1.05, 0.06, 0.05, 5, MAT.WOOD);
+        b.setTransform();
+        if (prev) {
+          b.color = [0.42, 0.33, 0.23];
+          for (const hy of [0.45, 0.9]) b.beam([prev[0], prev[1] + hy, prev[2]], [px, py + hy, pz], 0.03, 4, MAT.WOOD);
+        }
+        prev = [px, py, pz];
+      }
+    }
+    for (let k = 0; k < 2; k++) {
+      const [tx, tz] = P((rand() < 0.5 ? -1 : 1) * hw * (0.45 + rand() * 0.35), -hd * (0.3 + rand() * 0.5));
+      addTree(b, tx, heightAt(tx, tz), tz, rand, 0.6);
+    }
+  }
+
+  // Cerca de estacas e arame ao longo da trilha do farol.
+  b.aux = 0;
+  for (let p = 2; p < lighthousePath.length - 2; p++) {
+    const [ax, az] = lighthousePath[p];
+    const [cx, cz] = lighthousePath[p + 1];
+    const len = Math.hypot(cx - ax, cz - az);
+    const nx = -(cz - az) / len;
+    const nz = (cx - ax) / len;
+    const posts = Math.max(1, Math.round(len / 3));
+    let prev = null;
+    for (let k = 0; k <= posts; k++) {
+      const t = k / posts;
+      const px = ax + (cx - ax) * t + nx * 2.1;
+      const pz = az + (cz - az) * t + nz * 2.1;
+      const py = heightAt(px, pz);
+      b.setTransform(px, py, pz, 0);
+      b.color = [0.35, 0.28, 0.2];
+      b.frustum(0, 0, -0.3, 1.15, 0.06, 0.05, 5, MAT.WOOD);
+      b.setTransform();
+      if (prev) {
+        b.color = [0.3, 0.3, 0.3];
+        for (const hy of [0.55, 0.95]) b.beam([prev[0], prev[1] + hy, prev[2]], [px, py + hy, pz], 0.012, 3, MAT.METAL);
+      }
+      prev = [px, py, pz];
+    }
+  }
+
+  // Gaivotas sobre a enseada e a praia: [centro xyz, raio, vel. angular, fase, fase das asas, tamanho].
+  const birds = [];
+  for (let i = 0; i < 24; i++) {
+    const theta = BAY_ANGLE + (rand() - 0.5) * 0.8;
+    const [x, z] = at(theta, -(rand() * 170 - 25));
+    const r = 12 + rand() * 40;
+    const speed = 7 + rand() * 4;
+    birds.push([x, 14 + rand() * 30, z, r, (rand() < 0.5 ? -1 : 1) * speed / r, rand() * 6.28, rand(), 0.85 + rand() * 0.3]);
+  }
+
   return {
+    birds: new Float32Array(birds.flat()),
     geometry: b.build(),
     people: new Float32Array(people.flat()),
     mask,
     maskRes: res,
     lampHeight,
+    routes: new Float32Array(Array.from({ length: 16 }, (_, i) => {
+      const R = routes[i >> 2];
+      return R ? [R.cx, R.cz, R.w, 0][i & 3] : 0;
+    })),
+    chimneys: new Float32Array(chimneys.flat()),
     villageCenter: at(BAY_ANGLE, 40),
     villageAngle: BAY_ANGLE,
     pier: at(BAY_ANGLE + 0.11, 40),
@@ -731,9 +1089,9 @@ function addPalm(b, x, y, z, rand) {
 // várias folhas em cada um e recorta o resto, e a normal de cada cartão
 // aponta para fora da copa inteira, para a copa ter luz e sombra macias
 // como uma bola de folhas. A cor já leva a sombra de dentro da copa.
-function addTree(b, x, y, z, rand) {
+function addTree(b, x, y, z, rand, scale = 1) {
   const h = 2.2 + rand() * 2.0; // altura do tronco até a copa
-  b.setTransform(x, y, z, rand() * 6.28);
+  b.setTransform(x, y, z, rand() * 6.28, scale);
   b.aux = rand() * 6.28;
   b.color = [0.25, 0.2, 0.15];
   b.frustum(0, 0, -0.5, h * 0.75, 0.26, 0.16, 7, MAT.BARK);
@@ -789,3 +1147,59 @@ function addTree(b, x, y, z, rand) {
   b.setTransform();
 }
 
+
+// Moita: bola achatada de cartões de folhas, rente ao chão.
+function addBush(b, x, y, z, rand) {
+  b.setTransform(x, y, z, rand() * 6.28);
+  const r = 0.6 + rand() * 0.8;
+  const base = [0.05 + 0.03 * rand(), 0.09 + 0.035 * rand(), 0.03 + 0.012 * rand()];
+  const cards = Math.round(10 + r * 10);
+  for (let i = 0; i < cards; i++) {
+    let d = [rand() * 2 - 1, rand() * 0.9, rand() * 2 - 1];
+    const len = Math.hypot(d[0], d[1], d[2]) || 1;
+    d = d.map((v) => v / len);
+    const t = 0.35 + 0.6 * Math.pow(rand(), 0.6);
+    const p = [d[0] * r * t, r * 0.45 + d[1] * r * t * 0.7, d[2] * r * t];
+    const nrm = norm([d[0], d[1] + 0.4, d[2]]);
+    const shade = (0.55 + 0.45 * t) * (0.85 + rand() * 0.3);
+    b.color = [base[0] * shade, base[1] * shade, base[2] * shade];
+    const size = 0.55 + rand() * 0.35;
+    const ax = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
+    let ay = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
+    const dt = ax[0] * ay[0] + ax[1] * ay[1] + ax[2] * ay[2];
+    ay = norm([ay[0] - ax[0] * dt, ay[1] - ax[1] * dt, ay[2] - ax[2] * dt]);
+    const q = (u, v) => [p[0] + (ax[0] * (u - 0.5) + ay[0] * (v - 0.5)) * size,
+      p[1] + (ax[1] * (u - 0.5) + ay[1] * (v - 0.5)) * size,
+      p[2] + (ax[2] * (u - 0.5) + ay[2] * (v - 0.5)) * size];
+    b.aux = rand() * 100;
+    b.tri(q(0, 0), q(1, 0), q(1, 1), nrm, nrm, nrm, MAT.LEAVES, [0, 0], [1, 0], [1, 1]);
+    b.tri(q(0, 0), q(1, 1), q(0, 1), nrm, nrm, nrm, MAT.LEAVES, [0, 0], [1, 1], [0, 1]);
+  }
+  b.aux = 0;
+  b.setTransform();
+}
+
+// Pedra: meia esfera achatada e deformada, meio enterrada.
+function addRock(b, x, y, z, size, rand) {
+  b.setTransform(x, y - size * 0.25, z, rand() * 6.28);
+  b.aux = 0;
+  const g = 0.45 + rand() * 0.15;
+  b.color = [g, g * 0.97, g * 0.92];
+  const first = b.p.length;
+  b.dome(0, 0, 0, size, 7, 3, MAT.STONE);
+  // deforma cada ponto pela sua direção (mesmo deslocamento nos vértices repetidos)
+  const sy = 0.55 + rand() * 0.35;
+  const k1 = rand() * 6.28;
+  const k2 = rand() * 6.28;
+  for (let i = first; i < b.p.length; i += 3) {
+    const dx = b.p[i] - x;
+    const dy = b.p[i + 1] - (y - size * 0.25);
+    const dz = b.p[i + 2] - z;
+    const a = Math.atan2(dz, dx);
+    const f = 1 + 0.18 * Math.sin(a * 3 + k1) + 0.1 * Math.sin(a * 5 + k2 + dy);
+    b.p[i] = x + dx * f;
+    b.p[i + 1] = y - size * 0.25 + dy * sy * f;
+    b.p[i + 2] = z + dz * f;
+  }
+  b.setTransform();
+}

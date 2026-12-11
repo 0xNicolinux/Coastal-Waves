@@ -23,6 +23,10 @@ esqueleto médio (Rig_Medium) e grava:
 - **Parado / Parado2**: Idle_A e Idle_B
 - **Andando / Andando2 / Andando3**: Walking_A, Walking_B e Walking_C
 - **Mexendo**: Interact
+- **Jogando**: Throw (pescador lançando a linha ou a tarrafa)
+- **Pegando**: PickUp (puxando a rede, feirante pegando mercadoria)
+- **Usando**: Use_Item (feirante arrumando a barraca)
+- **Correndo**: Running_A (quem corre na orla)
 - **Sentado**: o pacote não tem animação de sentar, então ela é feita a partir do
   Idle_A dobrando quadril e joelhos (pescadores nos barcos)
 - uma **vara de pesca** presa na mão direita (só os pescadores mostram)

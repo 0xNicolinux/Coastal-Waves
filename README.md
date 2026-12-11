@@ -16,16 +16,24 @@ cercada por um mar que muda com o vento, a hora do dia e o tempo.
 - **Ilha gerada por código**: contorno suave com uma enseada e uma ponta, praias
   largas, colinas baixas, fundo do mar com plataforma rasa e cáusticas na areia
   debaixo d'água.
-- **Vila costeira**: casas coloniais coloridas com janelas, portas, venezianas e
-  telhas de barro, igreja, praça, ruas de paralelepípedo, trilha até o farol e cais
-  com postes de luz. À noite as janelas e os postes acendem.
+- **Vila costeira**: quatro fileiras de casas coloniais coloridas com janelas, portas,
+  venezianas, telhas de barro, varandas e chaminés que soltam fumaça; igreja, praça com
+  feira de barracas de lona, ruas de paralelepípedo, postes e bancos na orla, varais de
+  rede na areia, caixotes e barris no cais, sítios cercados no morro e trilha do farol
+  com cerca. À noite as janelas e os postes acendem.
 - **Barcos de pesca e jangadas**: cascos com curvatura de verdade, bancos, motor de
   popa, redes, boias e cabine nos maiores; jangadas de troncos com vela triangular
-  que enche e tremula com o vento. Todos boiam e balançam com as ondas.
+  que enche e tremula com o vento. Todos boiam, sobem e descem e jogam de bordo a
+  bordo com as ondas (mais na tempestade); algumas jangadas e um barco a motor ficam
+  velejando em volta da enseada.
 - **Gente**: personagens 3D do pacote KayKit Adventurers (CC0), animados na placa
-  de vídeo: pescadores com vara no cais, pescadores sentados nos barcos e nas
-  jangadas, e moradores andando pela orla, pela praça e pela praia.
-- **Vegetação**: coqueiros com folhas que balançam com o vento e deixam a luz passar,
+  de vídeo, cada um com sua rotina: pescadores no cais que de tempos em tempos lançam
+  a linha, pescadores de tarrafa com os pés na água, jangadeiros, feirantes arrumando
+  as barracas, rodas de conversa, gente passeando e correndo pela orla, pela praça e
+  pelas ruas de trás. À noite e na chuva boa parte vai para casa.
+- **Bichos e fumaça**: gaivotas circulando sobre a enseada, batendo as asas e planando,
+  e fumaça das chaminés que sobe e vai com o vento.
+- **Vegetação**: moitas, pedras na beira da água e nos morros, coqueiros com folhas que balançam com o vento e deixam a luz passar,
   árvores com tronco, galhos e copa de folhas recortadas, e um gramado de folhas
   finas de verdade em volta da câmera (densas perto, mais espaçadas longe) que
   ondulam com as rajadas.
