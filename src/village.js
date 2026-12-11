@@ -31,6 +31,7 @@ const GATE_COLORS = [[0.2, 0.36, 0.55], [0.2, 0.45, 0.3], [0.5, 0.36, 0.24], [0.
 const CLOTH_COLORS = [[0.92, 0.92, 0.9], [0.85, 0.3, 0.25], [0.25, 0.45, 0.75], [0.95, 0.8, 0.3], [0.4, 0.65, 0.45], [0.9, 0.6, 0.7]];
 const SIGN_COLORS = [[0.12, 0.3, 0.55], [0.7, 0.15, 0.12], [0.18, 0.45, 0.28], [0.15, 0.15, 0.17]];
 const TRIM_COLORS = [TRIM_WHITE, TRIM_WHITE, TRIM_WHITE, [0.2, 0.42, 0.6], [0.25, 0.5, 0.36], [0.85, 0.7, 0.3]];
+const CANVAS_COLORS = [[0.2, 0.42, 0.65], [0.85, 0.82, 0.74], [0.7, 0.2, 0.15], [0.25, 0.5, 0.35]];
 const HULL_COLORS = [
   [0.75, 0.12, 0.1],
   [0.1, 0.35, 0.65],
@@ -631,6 +632,8 @@ export function buildProps(island, seed = 5) {
 
   // ------------------------------------------------------------------ cais e barcos
   const boats = [];
+  const moorings = []; // cabos dos barcos até o cais: [ponta no barco, cabeço]
+  const brand = rng(seed + 505);
   const people = []; // [x, y, z, direção, tipo, fase, a, b]
   const headingOf = (dx, dz) => Math.atan2(dx, dz); // direção em que a pessoa olha
   {
@@ -700,7 +703,17 @@ export function buildProps(island, seed = 5) {
       const side = i % 2 === 0 ? -5.2 : 5.2;
       const lx = x + side * Math.cos(ang) - s * Math.sin(ang);
       const lz = z + side * Math.sin(ang) + s * Math.cos(ang);
-      boats.push({ x: lx, z: lz, ang: ang + (rand() - 0.5) * 0.15, len: 6 + rand() * 3 });
+      const bt = { x: lx, z: lz, ang: ang + (rand() - 0.5) * 0.15, len: 6 + rand() * 3, fenders: true };
+      boats.push(bt);
+      // Cabos de proa e de popa até cabeços na beira do cais.
+      const edge = Math.sign(side) * 1.75;
+      for (const end of [1, -1]) {
+        const along = end * bt.len * 0.42;
+        const bx = bt.x - Math.sin(bt.ang) * along;
+        const bz = bt.z + Math.cos(bt.ang) * along;
+        const [qx, qz] = pierPoint(edge, s + end * (bt.len * 0.55 + 1.2));
+        moorings.push([[bx, bt.len * 0.2, bz], [qx, deckY + 0.35, qz]]);
+      }
     }
   }
   // outros barcos fundeados na enseada
@@ -711,6 +724,9 @@ export function buildProps(island, seed = 5) {
     boats.push({ x, z, ang: rand() * Math.PI * 2, len: 5.5 + rand() * 4 });
   }
   boats.forEach((bt, i) => {
+    if (i >= 6) bt.anchor = true;
+    bt.canopy = bt.len < 7.5 && brand() < 0.45;
+    bt.canvas = CANVAS_COLORS[Math.floor(brand() * CANVAS_COLORS.length)];
     const boat = addBoat(b, bt, HULL_COLORS[i % HULL_COLORS.length]);
     // Metade dos barcos fundeados tem um pescador sentado no banco.
     if (i >= 6 && rand() < 0.6) {
@@ -720,6 +736,22 @@ export function buildProps(island, seed = 5) {
       people.push([px, boat.seatY, pz, -boat.ang + Math.PI / 2 * (rand() < 0.5 ? 1 : -1), 2, rand(), boat.x, boat.z]);
     }
   });
+  // Cabos de amarração (um pouco caídos) e cabeços de ferro no cais.
+  b.setTransform();
+  b.aux = 0;
+  for (const [a, c] of moorings) {
+    b.color = [0.12, 0.12, 0.13];
+    b.frustum(c[0], c[2], c[1] - 0.37, c[1] + 0.02, 0.1, 0.08, 6, MAT.METAL);
+    b.color = [0.78, 0.72, 0.58];
+    let last = a;
+    const SEG = 6;
+    for (let k = 1; k <= SEG; k++) {
+      const u = k / SEG;
+      const p = [a[0] + (c[0] - a[0]) * u, a[1] + (c[1] - a[1]) * u - 0.45 * 4 * u * (1 - u), a[2] + (c[2] - a[2]) * u];
+      b.beam(last, p, 0.018, 3, MAT.PLAIN);
+      last = p;
+    }
+  }
   // Rotas de quem veleja: círculos em volta de pontos no mar, conferidos para
   // ficar sempre em água funda, longe do cais e dos barcos parados.
   const routes = [];
@@ -1180,7 +1212,7 @@ function pathPoints(from, to, island, steps) {
 // Barco de pesca de madeira: casco aberto com bojo arredondado, borda
 // (alcatrifa) mais alta na proa, faixa colorida, fundo escuro, bancos,
 // assoalho, motor de popa e, nos maiores, uma casaria.
-function addBoat(b, { x, z, ang, len }, color) {
+function addBoat(b, { x, z, ang, len, fenders = false, anchor = false, canopy = false, canvas = [0.85, 0.82, 0.74] }, color) {
   const first = b.e.length;
   b.setTransform(x, 0, z, ang);
   b.aux = 0;
@@ -1290,6 +1322,59 @@ function addBoat(b, { x, z, ang, len }, color) {
     b.box(-W * 0.31, D + 0.6, -len * 0.22 + cl - 0.02, W * 0.31, D + 1.1, -len * 0.22 + cl + 0.01, MAT.HULL);
     b.color = [0.3, 0.25, 0.2];
     b.beam([0, D + 1.45, -len * 0.1], [0, D + len * 0.6, -len * 0.1], 0.06, 5, MAT.HULL, 0.035);
+  }
+  // Verdugo: friso de madeira ao longo da borda, dos dois lados.
+  b.color = [color[0] * 0.55, color[1] * 0.55, color[2] * 0.55];
+  for (const k of [0, 12]) {
+    const sx = k === 0 ? 1 : -1;
+    let last = null;
+    for (let s = 0; s <= N; s++) {
+      const t = stations[s];
+      const p = ring(t)[k];
+      const q = [p[0] + sx * 0.035, p[1] - 0.06, p[2]];
+      if (last) b.beam(last, q, 0.04, 4, MAT.HULL);
+      last = q;
+    }
+  }
+  // Roda de proa: a peça de madeira que fecha a proa e sobe acima da borda.
+  b.color = [0.36, 0.27, 0.18];
+  b.beam([0, keel(1) + 0.02, len / 2 + 0.03], [0, sheer(1) + 0.22, len / 2 + 0.1], 0.05, 5, MAT.HULL, 0.04);
+  if (fenders) {
+    // Pneus velhos pendurados de defensa, dos dois lados.
+    b.color = [0.07, 0.07, 0.08];
+    for (const sx of [1, -1]) {
+      for (const t of [0.3, 0.55]) {
+        const hw = halfW(t) + 0.02;
+        const zz = (t - 0.5) * len;
+        b.beam([sx * hw, D * 0.35, zz], [sx * (hw + 0.13), D * 0.35, zz], 0.2, 8, MAT.HULL);
+        b.color = [0.78, 0.72, 0.58];
+        b.beam([sx * (hw + 0.06), D * 0.55, zz], [sx * (hw - 0.02), sheer(t) + 0.02, zz], 0.012, 3, MAT.HULL);
+        b.color = [0.07, 0.07, 0.08];
+      }
+    }
+  }
+  if (anchor) {
+    // Cabo da âncora saindo da proa e entrando na água.
+    b.color = [0.78, 0.72, 0.58];
+    b.beam([0, sheer(1) + 0.1, len / 2 + 0.05], [0, -3.5, len / 2 + 4.5], 0.018, 3, MAT.HULL);
+  }
+  if (canopy && len <= 7.5) {
+    // Toldo de lona sobre quatro varas, para o sol do meio-dia.
+    const zA = -len * 0.3;
+    const zB = len * 0.08;
+    const hw = halfW(0.35) * 0.82;
+    const top = D + 1.55;
+    b.color = [0.55, 0.55, 0.57];
+    for (const sx of [-hw, hw]) for (const zz of [zA, zB]) b.beam([sx, D * 0.66, zz], [sx, top, zz], 0.025, 4, MAT.HULL);
+    b.color = canvas;
+    const sag = 0.08;
+    b.quad([-hw - 0.05, top, zA - 0.1], [hw + 0.05, top, zA - 0.1], [hw + 0.05, top - sag, (zA + zB) / 2], [-hw - 0.05, top - sag, (zA + zB) / 2], MAT.HULL);
+    b.quad([-hw - 0.05, top - sag, (zA + zB) / 2], [hw + 0.05, top - sag, (zA + zB) / 2], [hw + 0.05, top, zB + 0.1], [-hw - 0.05, top, zB + 0.1], MAT.HULL);
+    for (const sx of [-1, 1]) {
+      const xe = sx * (hw + 0.05);
+      b.quad([xe, top, zA - 0.1], [xe, top - 0.22, zA - 0.1], [xe, top - 0.22 - sag, (zA + zB) / 2], [xe, top - sag, (zA + zB) / 2], MAT.HULL);
+      b.quad([xe, top - sag, (zA + zB) / 2], [xe, top - 0.22 - sag, (zA + zB) / 2], [xe, top - 0.22, zB + 0.1], [xe, top, zB + 0.1], MAT.HULL);
+    }
   }
   b.setTransform();
   // Nos barcos, u e v guardam o centro do barco: o shader faz o barco subir,

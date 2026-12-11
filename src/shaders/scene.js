@@ -1100,8 +1100,39 @@ void main() {
       albedo = texTint(7, huv, albedo) * 0.6 + albedo * 0.4;
       N = perturbNormal(N, v_world, huv, texNormal(7, huv), 0.8);
     }
-    // casco sujo de sal perto da água
-    albedo = mix(albedo, vec3(0.75, 0.75, 0.7), (1.0 - smoothstep(-0.2, 0.3, v_world.y)) * 0.25);
+    // Altura no barco (posição antes do balanço): o casco flutua em y = 0.
+    float hy = v_rest.y;
+    float bseed = hash12(floor(v_extra.yz * 0.37));
+    float side = 1.0 - abs(N.y);
+    // Costuras das tábuas do costado, levemente onduladas.
+    float plank = hy / 0.165 + 0.08 * sin(dot(v_rest.xz, vec2(0.7, 0.5)) * 1.3);
+    float dSeam = abs(fract(plank + 0.5) - 0.5) * 0.165;
+    float seam = (1.0 - smoothstep(0.003, 0.009, dSeam)) * side;
+    albedo *= 1.0 - 0.3 * seam;
+    // Tinta gasta: lascas que mostram a madeira, mais na borda e na proa.
+    float wearZone = smoothstep(0.15, 0.75, hy) * 0.6 + 0.4;
+    float chips = fbm3(v_rest * vec3(7.0, 10.0, 7.0) + bseed * 31.0);
+    float chipMask = smoothstep(0.7, 0.73, chips + 0.14 * wearZone - 0.1 - 0.06 * (bseed - 0.5)) * side;
+    vec3 bareWood = vec3(0.42, 0.32, 0.22) * (0.8 + 0.3 * vnoise(v_rest.xz * 9.0 + hy * 30.0));
+    albedo = mix(albedo, bareWood, chipMask * 0.85);
+    // Escorridos de ferrugem e de sujeira descendo da borda.
+    float streak = vnoise(vec2(dot(v_rest.xz, vec2(1.7, 2.3)) * 3.0 + bseed * 9.0, 0.5));
+    float streakMask = smoothstep(0.62, 0.85, streak) * smoothstep(0.05, 0.5, hy) * side;
+    albedo = mix(albedo, albedo * vec3(0.72, 0.55, 0.42), streakMask * 0.45);
+    // Linha d'água: limo verde e cracas embaixo, faixa molhada logo acima.
+    float foul = 1.0 - smoothstep(-0.02, 0.1 + 0.05 * vnoise(v_rest.xz * 4.0), hy);
+    vec3 algae = mix(vec3(0.16, 0.22, 0.1), vec3(0.3, 0.32, 0.18), vnoise(v_rest.xz * 11.0 + hy * 7.0));
+    float barnacle = step(0.78, vnoise(v_rest.xz * 38.0 + hy * 41.0)) * foul;
+    albedo = mix(albedo, algae, foul * 0.85 * side);
+    albedo = mix(albedo, vec3(0.75, 0.72, 0.66), barnacle * 0.7);
+    float wetBand = (1.0 - smoothstep(0.0, 0.35, hy)) * side;
+    albedo *= 1.0 - 0.25 * wetBand;
+    // sal seco por cima da faixa molhada
+    albedo = mix(albedo, vec3(0.8, 0.79, 0.74), smoothstep(0.3, 0.45, hy) * (1.0 - smoothstep(0.45, 0.7, hy)) * 0.18 * side);
+    // Tinta de barco é brilhante; madeira à vista, limo e lascas são foscos.
+    rough = mix(0.32, 0.8, max(chipMask, foul));
+    rough = mix(rough, 0.18, wetBand * (1.0 - foul));
+    specAmount = mix(0.25, 0.05, max(chipMask, foul));
   } else if (v_mat == 11) {
     // Copa: tufos de folhas e luz atravessando nas bordas.
     translucency = 0.35;
