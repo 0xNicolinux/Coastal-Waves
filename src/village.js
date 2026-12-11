@@ -26,6 +26,10 @@ const ROOF_COLORS = [
 ];
 // Cor dos frisos, cunhais e cimalhas.
 const TRIM_WHITE = [0.95, 0.94, 0.9];
+const AWNING_COLORS = [[0.75, 0.12, 0.1], [0.12, 0.38, 0.62], [0.15, 0.5, 0.3], [0.9, 0.55, 0.1]];
+const GATE_COLORS = [[0.2, 0.36, 0.55], [0.2, 0.45, 0.3], [0.5, 0.36, 0.24], [0.7, 0.2, 0.15]];
+const CLOTH_COLORS = [[0.92, 0.92, 0.9], [0.85, 0.3, 0.25], [0.25, 0.45, 0.75], [0.95, 0.8, 0.3], [0.4, 0.65, 0.45], [0.9, 0.6, 0.7]];
+const SIGN_COLORS = [[0.12, 0.3, 0.55], [0.7, 0.15, 0.12], [0.18, 0.45, 0.28], [0.15, 0.15, 0.17]];
 const TRIM_COLORS = [TRIM_WHITE, TRIM_WHITE, TRIM_WHITE, [0.2, 0.42, 0.6], [0.25, 0.5, 0.36], [0.85, 0.7, 0.3]];
 const HULL_COLORS = [
   [0.75, 0.12, 0.1],
@@ -90,6 +94,8 @@ export function buildProps(island, seed = 5) {
   const footprints = []; // [x, z, raio] para não pôr árvores em cima
 
   const chimneys = []; // topo das chaminés (de onde sai fumaça)
+  const houses = []; // casas feitas, para muros e postes
+  const hrandHouse = rng(seed + 202);
 
   // Paredes de uma caixa com w diferente na frente/fundos e nas laterais
   // (w >= 2 deixa a parede sem janelas). uv em metros, v a partir do piso.
@@ -173,6 +179,61 @@ export function buildProps(island, seed = 5) {
     b.color = [0.42, 0.31, 0.21];
     face([[ex0, ey - 0.04, ez1], [ex1, ey - 0.04, ez1], [ex1, ey - 0.04, ez0], [ex0, ey - 0.04, ez0]], [0, -1, 0], MAT.WOOD,
       (p) => [p[0], p[2]]);
+  }
+
+  // Varal no quintal: dois mourões, um fio caído e roupas que balançam.
+  function clothesline(h) {
+    const crand = rng(Math.floor(h.seed * 1e6) + 7);
+    const cos = Math.cos(h.ang);
+    const sin = Math.sin(h.ang);
+    const lz = -h.depth / 2 - 2.6;
+    const ends = [-2.8, 2.8].map((lx) => {
+      const wx = h.x + lx * cos - lz * sin;
+      const wz = h.z + lx * sin + lz * cos;
+      return [lx, heightAt(wx, wz)];
+    });
+    b.setTransform(h.x, 0, h.z, h.ang);
+    b.aux = 0;
+    b.color = [0.42, 0.33, 0.24];
+    for (const [lx, g] of ends) b.frustum(lx, lz, g - 0.4, g + 1.95, 0.06, 0.05, 5, MAT.WOOD);
+    const lineAt = (lx) => {
+      const u = (lx + 2.8) / 5.6;
+      return ends[0][1] + (ends[1][1] - ends[0][1]) * u + 1.9 - 0.22 * 4 * u * (1 - u);
+    };
+    b.color = [0.85, 0.85, 0.82];
+    for (let k = 0; k < 8; k++) {
+      const xa = -2.8 + 0.7 * k;
+      const xb = xa + 0.7;
+      b.beam([xa, lineAt(xa), lz], [xb, lineAt(xb), lz], 0.008, 3, MAT.PLAIN);
+    }
+    let lx = -2.5;
+    while (lx < 2.2) {
+      const w = 0.45 + crand() * 0.45;
+      const hgt = 0.45 + crand() * 0.5;
+      if (lx + w > 2.6) break;
+      b.color = CLOTH_COLORS[Math.floor(crand() * CLOTH_COLORS.length)];
+      b.aux = crand();
+      const yA = lineAt(lx);
+      const yB = lineAt(lx + w);
+      const n = [0, 0, 1];
+      // Duas tiras por peça, para a barra poder ondular.
+      const mid = 0.5;
+      b.vertex([lx, yA, lz], n, MAT.CLOTH, 0, 0);
+      b.vertex([lx + w, yB, lz], n, MAT.CLOTH, 0, 0);
+      b.vertex([lx + w, yB - hgt * mid, lz], n, MAT.CLOTH, 0, mid);
+      b.vertex([lx, yA, lz], n, MAT.CLOTH, 0, 0);
+      b.vertex([lx + w, yB - hgt * mid, lz], n, MAT.CLOTH, 0, mid);
+      b.vertex([lx, yA - hgt * mid, lz], n, MAT.CLOTH, 0, mid);
+      b.vertex([lx, yA - hgt * mid, lz], n, MAT.CLOTH, 0, mid);
+      b.vertex([lx + w, yB - hgt * mid, lz], n, MAT.CLOTH, 0, mid);
+      b.vertex([lx + w, yB - hgt, lz], n, MAT.CLOTH, 0, 1);
+      b.vertex([lx, yA - hgt * mid, lz], n, MAT.CLOTH, 0, mid);
+      b.vertex([lx + w, yB - hgt, lz], n, MAT.CLOTH, 0, 1);
+      b.vertex([lx, yA - hgt, lz], n, MAT.CLOTH, 0, 1);
+      lx += w + 0.12 + crand() * 0.25;
+    }
+    b.aux = 0;
+    b.setTransform();
   }
 
   function house(theta, inland, width, depth, floors, wallColor, roofColor, houseSeed, opts = {}) {
@@ -287,6 +348,31 @@ export function buildProps(island, seed = 5) {
       b.box(cx - 0.38, roofTop + 0.7, cz - 0.38, cx + 0.38, roofTop + 0.85, cz + 0.38, MAT.STONE);
       chimneys.push(b.xf([cx, roofTop + 0.9, cz]));
     }
+    // Loja: toldo listrado e letreiro em parte das casas de platibanda da frente.
+    if (opts.shop) {
+      const aw = Math.min(width - 0.8, 3.2 + hrandHouse() * 1.6);
+      const ax0 = -aw / 2 + (hrandHouse() - 0.5) * Math.max(0, width - aw - 0.6);
+      const stripes = Math.max(4, Math.round(aw / 0.36));
+      const colA = AWNING_COLORS[Math.floor(hrandHouse() * AWNING_COLORS.length)];
+      const colB = [0.95, 0.94, 0.9];
+      const out = 1.3;
+      for (let i = 0; i < stripes; i++) {
+        const sx0 = ax0 + (aw * i) / stripes;
+        const sx1 = ax0 + (aw * (i + 1)) / stripes;
+        b.color = i % 2 === 0 ? colA : colB;
+        b.aux = 0;
+        b.quad([sx0, 2.15, z1 + out], [sx1, 2.15, z1 + out], [sx1, 2.75, z1 + 0.02], [sx0, 2.75, z1 + 0.02], MAT.PLAIN);
+        b.quad([sx1, 1.88, z1 + out], [sx0, 1.88, z1 + out], [sx0, 2.15, z1 + out], [sx1, 2.15, z1 + out], MAT.PLAIN);
+      }
+      b.color = [0.2, 0.2, 0.22];
+      for (const sx of [ax0 + 0.05, ax0 + aw - 0.05]) b.beam([sx, 2.7, z1], [sx, 2.15, z1 + out], 0.025, 4, MAT.METAL);
+      // letreiro pintado acima do toldo
+      b.color = SIGN_COLORS[Math.floor(hrandHouse() * SIGN_COLORS.length)];
+      b.box(ax0 + 0.2, 2.85, z1, ax0 + aw - 0.2, 3.25, z1 + 0.06, MAT.PLAIN);
+      b.color = [0.95, 0.94, 0.9];
+      b.box(ax0 + 0.45, 3.0, z1 + 0.06, ax0 + aw - 0.45, 3.1, z1 + 0.075, MAT.PLAIN);
+    }
+    houses.push({ x, z, ang, theta, inland, width, depth, floorY, wallH, wallColor, seed: houseSeed, row: opts.row ?? -1 });
     footprints.push([x, z, Math.hypot(width, depth + (opts.porch ? 3.4 : 0)) / 2 + 1.5]);
     b.setTransform();
   }
@@ -332,6 +418,8 @@ export function buildProps(island, seed = 5) {
           joinNext: attachedRow && gap === 0 && nextFree,
           trim: TRIM_COLORS[Math.floor(hrand() * TRIM_COLORS.length)],
           tank: hrand() < (style === 'plat' ? 0.6 : 0.25),
+          shop: style === 'plat' && ri < 2 && hrand() < (ri === 0 ? 0.6 : 0.3),
+          row: ri,
         };
         // Geminadas: fundo igual para a rua ficar alinhada; soltas variam.
         const depth = attachedRow ? row.depth - 0.4 : row.depth - rand() * 1.2;
@@ -343,6 +431,147 @@ export function buildProps(island, seed = 5) {
         prevGap = 1;
       }
     }
+  }
+
+  // Muros baixos com portão entre as casas soltas das fileiras de trás.
+  {
+    const mrand = rng(seed + 303);
+    const PIECE = 2.2;
+    for (const ri of [2, 3]) {
+      const row = ROWS[ri];
+      const list = houses.filter((h) => h.row === ri).sort((a, c) => a.theta - c.theta);
+      const inlandWall = row.center - row.depth / 2 + 0.12;
+      for (let i = 0; i + 1 < list.length; i++) {
+        const A = list[i];
+        const B = list[i + 1];
+        const rA = coast(A.theta) - inlandWall;
+        const t0 = A.theta + (A.width / 2 + 0.05) / rA;
+        const t1 = B.theta - (B.width / 2 + 0.05) / rA;
+        const len = (t1 - t0) * rA;
+        if (len < 0.6 || len > 6) continue;
+        if (crossStreets.some((c) => arcGap((t0 + t1) / 2, c, inlandWall, len / 2 + 2))) continue;
+        const color = mrand() < 0.5 ? A.wallColor : B.wallColor;
+        const blank = 2 + ((A.seed * 7.3) % 1);
+        const gate = len >= 2.4 ? [len / 2 - 0.6, len / 2 + 0.6] : null;
+        const n = Math.max(1, Math.round(len / PIECE));
+        for (let k = 0; k < n; k++) {
+          // Peças curtas seguindo o chão; o portão fica no meio do vão.
+          const k0 = (len * k) / n;
+          const k1 = (len * (k + 1)) / n;
+          const pieces = [];
+          if (gate && k1 > gate[0] && k0 < gate[1]) {
+            if (k0 < gate[0]) pieces.push([k0, gate[0]]);
+            if (k1 > gate[1]) pieces.push([gate[1], k1]);
+          } else pieces.push([k0, k1]);
+          for (const [s0, s1] of pieces) {
+            const th = t0 + ((s0 + s1) / 2) / rA;
+            const [x, z] = at(th, inlandWall);
+            const g = heightAt(x, z);
+            const half = (s1 - s0) / 2 + 0.01;
+            b.setTransform(x, g, z, facingSea(th));
+            b.color = color;
+            wallBox(-half, -0.7, -0.1, half, 1.35, 0.1, blank, blank, false);
+            b.color = TRIM_WHITE;
+            b.aux = 0;
+            b.box(-half - 0.02, 1.35, -0.14, half + 0.02, 1.45, 0.14, MAT.PLAIN);
+          }
+        }
+        if (gate) {
+          // Pilares e portão de ripas de madeira.
+          const th = t0 + (len / 2) / rA;
+          const [x, z] = at(th, inlandWall);
+          const g = heightAt(x, z);
+          b.setTransform(x, g, z, facingSea(th));
+          b.color = color;
+          b.aux = blank;
+          for (const px of [-0.6, 0.6]) {
+            wallBox(px - 0.16, -0.7, -0.16, px + 0.16, 1.6, 0.16, blank, blank, false);
+            b.color = TRIM_WHITE;
+            b.aux = 0;
+            b.box(px - 0.2, 1.6, -0.2, px + 0.2, 1.7, 0.2, MAT.PLAIN);
+            b.color = color;
+          }
+          b.color = GATE_COLORS[Math.floor(mrand() * GATE_COLORS.length)];
+          b.aux = 0;
+          const open = mrand() < 0.3 ? 0.7 : 0;
+          const hx = -0.44;
+          const dx = Math.cos(open);
+          const dz = Math.sin(open);
+          for (let r = 0; r < 6; r++) {
+            const a0 = 0.03 + r * 0.15;
+            const a1 = a0 + 0.11;
+            b.quad([hx + dx * a0, 0.05, dz * a0], [hx + dx * a1, 0.05, dz * a1], [hx + dx * a1, 1.15, dz * a1], [hx + dx * a0, 1.15, dz * a0], MAT.WOOD);
+          }
+          b.box(hx, 0.25, -0.03, hx + 0.88 * dx + 0.01, 0.35, 0.03 + 0.88 * dz, MAT.WOOD);
+          b.box(hx, 0.85, -0.03, hx + 0.88 * dx + 0.01, 0.95, 0.03 + 0.88 * dz, MAT.WOOD);
+        }
+      }
+    }
+    b.setTransform();
+  }
+
+  // Postes de madeira com cruzeta, luminária e fios caídos ao longo das ruas de trás.
+  {
+    const prand = rng(seed + 404);
+    const H = 7.4;
+    const WIRES = [-0.65, 0, 0.65];
+    const STEP = 0.06;
+    for (let si = 1; si < STREETS.length; si++) {
+      const inland = STREETS[si][0] + 0.35;
+      const span = ROWS[si - 1].span + 0.02;
+      let prev = null;
+      let count = 0;
+      for (let t = -span; t <= span + 1e-6; t += STEP) {
+        const th = BAY_ANGLE + t;
+        const inPlaza = Math.abs(angleDiff(th, BAY_ANGLE)) < PLAZA.half + 0.015 && inland > PLAZA.inner && inland < PLAZA.outer;
+        const onCross = crossStreets.some((c) => arcGap(th, c, inland, 3.2));
+        if (inPlaza || onCross) { prev = null; continue; }
+        const [x, z] = at(th, inland);
+        const g = heightAt(x, z);
+        const ang = facingSea(th);
+        b.setTransform(x, g, z, ang);
+        b.aux = 0;
+        b.color = [0.36, 0.3, 0.24];
+        b.frustum(0, 0, -0.8, H, 0.15, 0.11, 6, MAT.WOOD);
+        b.box(-0.07, H - 0.45, -0.95, 0.07, H - 0.33, 0.95, MAT.WOOD);
+        b.color = [0.85, 0.85, 0.82];
+        for (const wz of WIRES) b.box(-0.03, H - 0.33, wz - 0.03, 0.03, H - 0.22, wz + 0.03, MAT.PLAIN);
+        if (count % 2 === 0) {
+          // Braço da luminária virado para a rua.
+          b.color = [0.2, 0.2, 0.22];
+          b.beam([0, H - 1.6, -0.05], [0, H - 1.25, -1.6], 0.035, 4, MAT.METAL);
+          b.box(-0.16, H - 1.38, -1.85, 0.16, H - 1.22, -1.45, MAT.METAL);
+          b.color = [0.95, 0.85, 0.65];
+          b.box(-0.12, H - 1.42, -1.8, 0.12, H - 1.38, -1.5, MAT.LAMP);
+        }
+        if (prand() < 0.15) {
+          b.color = [0.5, 0.52, 0.54];
+          b.frustum(0, 0.32, H - 2.6, H - 1.7, 0.24, 0.24, 8, MAT.METAL);
+        }
+        const tops = WIRES.map((wz) => [x - Math.sin(ang) * wz, g + H - 0.2, z + Math.cos(ang) * wz]);
+        if (prev) {
+          b.setTransform();
+          b.color = [0.08, 0.08, 0.09];
+          for (let w = 0; w < WIRES.length; w++) {
+            const a = prev[w];
+            const c = tops[w];
+            const d = Math.hypot(c[0] - a[0], c[2] - a[2]);
+            const sag = 0.3 + d * 0.012;
+            let last = a;
+            const SEG = 6;
+            for (let k = 1; k <= SEG; k++) {
+              const u = k / SEG;
+              const p = [a[0] + (c[0] - a[0]) * u, a[1] + (c[1] - a[1]) * u - sag * 4 * u * (1 - u), a[2] + (c[2] - a[2]) * u];
+              b.beam(last, p, 0.012, 3, MAT.METAL);
+              last = p;
+            }
+          }
+        }
+        prev = tops;
+        count++;
+      }
+    }
+    b.setTransform();
   }
 
   // Sítios no morro atrás da vila: casa, cerca em volta do terreiro e pés de fruta.
@@ -366,6 +595,7 @@ export function buildProps(island, seed = 5) {
       house(tw, inland, 6 + rand() * 2.5, 6.5 + rand() * 1.5, 1, wall, roof, rand(),
         { porch: rand() < 0.6, chimney: rand() < 0.75, style: hrand() < 0.5 ? 'hip' : 'gable', tank: hrand() < 0.3 });
       yards.push([x, z, facingSea(tw), 8 + rand() * 4, 8 + rand() * 4]);
+      if (hrand() < 0.75) clothesline(houses[houses.length - 1]);
       sitios++;
     }
   }

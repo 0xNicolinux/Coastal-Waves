@@ -18,6 +18,7 @@ export const MAT = {
   CANOPY: 11, // copa de árvore
   SAIL: 12, // vela de pano: tremula; u, v guardam o centro do barco, w a folga
   LEAVES: 13, // cartão de folhas da copa: o shader desenha as folhas e recorta o resto
+  CLOTH: 14, // roupa no varal: balança com o vento (v = 0 em cima, 1 embaixo)
 };
 
 export class Builder {

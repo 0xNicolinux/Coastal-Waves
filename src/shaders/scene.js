@@ -793,6 +793,13 @@ void main() {
     float phase = p.x * 0.03 + p.z * 0.02;
     p.xz += wind * 0.05 * gust * (0.6 + 0.4 * sin(u_time * 1.1 + phase));
     p += n * sin(u_time * (2.5 + gust) + a_extra.w) * 0.04 * gust;
+  } else if (mat == 14) {
+    // Roupa no varal: presa em cima, a barra solta vai com o vento e treme.
+    float t = a_extra.z;
+    float phase = a_extra.w * 6.283 + p.x * 0.3 + p.z * 0.3;
+    float sway = sin(u_time * (1.6 + gust) + phase) * 0.5 + 0.5;
+    p.xz += wind * t * gust * 0.35 * (0.4 + 0.6 * sway);
+    p += n * sin(u_time * (4.0 + gust * 3.0) + phase + t * 3.0) * 0.05 * t * (0.5 + gust);
   } else if (mat == 11) {
     // Copas das árvores balançam um pouco, mais em cima.
     float phase = a_extra.w + p.x * 0.03;
@@ -1116,8 +1123,8 @@ void main() {
     albedo = mix(albedo, albedo * vec3(1.3, 1.25, 0.8), hash12(vec2(seed, 2.3)) * 0.35);
     specAmount = 0.1;
     gloss = 24.0;
-  } else if (v_mat == 12) {
-    // Vela de pano: dois lados e deixa passar um pouco de luz.
+  } else if (v_mat == 12 || v_mat == 14) {
+    // Vela de pano e roupa no varal: dois lados e deixam passar um pouco de luz.
     twoSided = true;
     translucency = 0.45;
     if (texOn(9)) albedo = texTint(9, planarUV(v_rest, N) / 0.7, albedo);
@@ -1129,7 +1136,7 @@ void main() {
   if (twoSided && dot(N, V) < 0.0) N = -N;
 
   // Chuva: tudo molhado fica mais escuro e brilha mais.
-  float wet = u_rain * (v_mat == 8 || v_mat == 11 || v_mat == 12 ? 0.4 : 0.8);
+  float wet = u_rain * (v_mat == 8 || v_mat == 11 || v_mat == 12 || v_mat == 14 ? 0.4 : 0.8);
   albedo *= 1.0 - wet * 0.3;
   specAmount = mix(specAmount, max(specAmount, 0.35), wet);
   gloss = mix(gloss, max(gloss, 60.0), wet);
