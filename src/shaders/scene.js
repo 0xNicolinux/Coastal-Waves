@@ -1718,10 +1718,15 @@ void main() {
   // Manchas de grama mais alta e mais baixa, e cada folha do seu tamanho.
   float tallMacro = 0.6 + 0.8 * grassMacro(root, 0.09);
   float tall = (0.08 + 0.2 * hash12(bseed + 9.1)) * tallMacro;
-  float height = tall * (0.55 + 0.45 * density) * smoothstep(0.0, 1.0, grow);
+  // Flores do campo em manchas: algumas folhas viram uma haste com flor na
+  // ponta (branca, amarela ou lilás).
+  float flowerPatch = smoothstep(0.55, 0.8, grassMacro(root + 50.0, 0.04));
+  bool flower = hash12(bseed + 21.7) < 0.05 * flowerPatch;
+  float height = tall * (0.55 + 0.45 * density) * smoothstep(0.0, 1.0, grow) * (flower ? 1.25 : 1.0);
   float y = a_position.y;
   // Afina até a ponta. Longe, nunca menos que uns 0,7 pixel (senão pisca).
   float taper = 1.0 - pow(y, 1.6) * 0.95;
+  if (flower) taper = mix(0.35, 3.2, smoothstep(0.78, 0.92, y)) * (1.0 - smoothstep(0.93, 1.0, y) * 0.7);
   float width = max(u_bladeWidth * mix(1.0, u_widthTo, edge) * (0.7 + 0.6 * hash12(bseed + 2.1)), camD * 0.0006) * taper;
   // Folha curva (arco que cresce com a altura) e vento: rajadas que passam
   // pelo campo e um tremor de cada folha.
@@ -1752,6 +1757,11 @@ void main() {
   tip = mix(tip, vec3(0.2, 0.17, 0.08), step(0.94, hash12(bseed + 6.6)) * 0.8);
   vec3 rootCol = field * vec3(0.45, 0.5, 0.45);
   v_color = mix(rootCol, tip, smoothstep(0.0, 0.7, y)) * (0.9 + 0.2 * hash12(bseed + 3.8));
+  if (flower) {
+    float fk = hash12(bseed + 31.3);
+    vec3 petal = fk < 0.45 ? vec3(0.75, 0.74, 0.68) : fk < 0.8 ? vec3(0.7, 0.5, 0.04) : vec3(0.42, 0.25, 0.6);
+    v_color = mix(v_color, petal, smoothstep(0.8, 0.88, y));
+  }
   v_t = y;
   v_gust = gustWave / 1.3;
   gl_Position = u_viewProj * vec4(p, 1.0);

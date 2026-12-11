@@ -1780,6 +1780,13 @@ function addTree(b, x, y, z, rand, scale = 1) {
   b.aux = rand() * 6.28;
   b.color = [0.25, 0.2, 0.15];
   b.frustum(0, 0, -0.5, h * 0.75, 0.26, 0.16, 7, MAT.BARK);
+  // Algumas árvores estão floridas: ipê-amarelo, ipê-rosa ou flamboyant. A
+  // escolha vem da posição (não do sorteio), para o resto do mapa não mudar.
+  const ph = (k) => { const v = Math.sin(x * 12.9898 + z * 78.233 + k * 37.719) * 43758.5453; return v - Math.floor(v); };
+  const bloom = ph(1) < (scale < 1 ? 0.25 : 0.09);
+  const FLOWERS = [[0.5, 0.36, 0.03], [0.36, 0.11, 0.26], [0.45, 0.06, 0.03]];
+  const flower = FLOWERS[Math.floor(ph(2) * 3) % 3];
+  let cardNo = 0;
   // Cor da árvore: verde natural, umas mais escuras, outras mais amareladas.
   const hue = rand();
   const base = [0.05 + 0.03 * hue, 0.095 + 0.03 * rand(), 0.03 + 0.012 * rand()];
@@ -1814,6 +1821,13 @@ function addTree(b, x, y, z, rand, scale = 1) {
       const inner = Math.min(1, ol / (crownR * 1.3));
       const shade = (0.45 + 0.55 * inner) * (0.8 + 0.25 * (nrm[1] * 0.5 + 0.5)) * (0.85 + rand() * 0.3);
       b.color = [base[0] * shade, base[1] * shade, base[2] * shade];
+      // Árvore florida: a maior parte dos cartões vira cacho de flor, mais
+      // clara por fora.
+      cardNo++;
+      if (bloom && ph(10 + cardNo) < 0.78) {
+        const fs = (0.6 + 0.4 * inner) * (0.85 + 0.3 * ph(500 + cardNo));
+        b.color = [flower[0] * fs, flower[1] * fs, flower[2] * fs];
+      }
       // Cartão com orientação qualquer.
       const size = 0.85 + rand() * 0.5;
       const ax = norm([rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1]);
