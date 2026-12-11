@@ -24,6 +24,9 @@ const ROOF_COLORS = [
   [0.55, 0.22, 0.13],
   [0.6, 0.33, 0.2],
 ];
+// Cor dos frisos, cunhais e cimalhas.
+const TRIM_WHITE = [0.95, 0.94, 0.9];
+const TRIM_COLORS = [TRIM_WHITE, TRIM_WHITE, TRIM_WHITE, [0.2, 0.42, 0.6], [0.25, 0.5, 0.36], [0.85, 0.7, 0.3]];
 const HULL_COLORS = [
   [0.75, 0.12, 0.1],
   [0.1, 0.35, 0.65],
@@ -87,6 +90,91 @@ export function buildProps(island, seed = 5) {
   const footprints = []; // [x, z, raio] para não pôr árvores em cima
 
   const chimneys = []; // topo das chaminés (de onde sai fumaça)
+
+  // Paredes de uma caixa com w diferente na frente/fundos e nas laterais
+  // (w >= 2 deixa a parede sem janelas). uv em metros, v a partir do piso.
+  function wallBox(x0, y0, z0, x1, y1, z1, auxFB, auxSide, top = false, auxLeft = auxSide) {
+    const w = x1 - x0;
+    const d = z1 - z0;
+    const uv = (len) => [[0, y0], [len, y0], [len, y1], [0, y1]];
+    b.aux = auxFB;
+    b.quad([x1, y0, z1], [x0, y0, z1], [x0, y1, z1], [x1, y1, z1], MAT.WALL, uv(w));
+    b.quad([x0, y0, z0], [x1, y0, z0], [x1, y1, z0], [x0, y1, z0], MAT.WALL, uv(w));
+    b.aux = auxSide;
+    b.quad([x1, y0, z0], [x1, y0, z1], [x1, y1, z1], [x1, y1, z0], MAT.WALL, uv(d));
+    b.aux = auxLeft;
+    b.quad([x0, y0, z1], [x0, y0, z0], [x0, y1, z0], [x0, y1, z1], MAT.WALL, uv(d));
+    if (top) b.quad([x0, y1, z0], [x1, y1, z0], [x1, y1, z1], [x0, y1, z1], MAT.WALL, [[0, 0], [w, 0], [w, d], [0, d]]);
+  }
+
+  // Polígono plano virado para "out"; uv calculado por ponto.
+  function face(pts, out, mat, uvOf) {
+    const n = norm(cross3(sub3(pts[1], pts[0]), sub3(pts[2], pts[0])));
+    const flip = n[0] * out[0] + n[1] * out[1] + n[2] * out[2] < 0;
+    const q = flip ? [...pts].reverse() : pts;
+    const nn = flip ? [-n[0], -n[1], -n[2]] : n;
+    for (let i = 1; i + 1 < q.length; i++) {
+      b.tri(q[0], q[i], q[i + 1], nn, nn, nn, mat, uvOf(q[0]), uvOf(q[i]), uvOf(q[i + 1]));
+    }
+  }
+
+  // Telhado de duas águas com cumeeira em x e beirais separados (frente +z,
+  // fundos, laterais). As empenas usam o w dado (cegas nas geminadas).
+  function roofGable(x0, x1, z0, z1, y, peak, ohF, ohB, ohS, wallColor, roofColor, gableAux, gableAuxLeft = gableAux) {
+    const zm = (z0 + z1) / 2;
+    const half = (z1 - z0) / 2;
+    const s = peak / half;
+    b.color = wallColor;
+    b.aux = gableAuxLeft;
+    b.tri([x0, y, z1], [x0, y + peak, zm], [x0, y, z0], [-1, 0, 0], [-1, 0, 0], [-1, 0, 0], MAT.WALL, [z1 - z0, y], [half, y + peak], [0, y]);
+    b.aux = gableAux;
+    b.tri([x1, y, z0], [x1, y + peak, zm], [x1, y, z1], [1, 0, 0], [1, 0, 0], [1, 0, 0], MAT.WALL, [0, y], [half, y + peak], [z1 - z0, y]);
+    b.color = roofColor;
+    const ex0 = x0 - ohS;
+    const ex1 = x1 + ohS;
+    const top = y + peak;
+    const eF = [z1 + ohF, y - ohF * s];
+    const eB = [z0 - ohB, y - ohB * s];
+    const slope = (zz, yy) => Math.hypot(zz - zm, yy - top);
+    face([[ex0, eF[1], eF[0]], [ex1, eF[1], eF[0]], [ex1, top, zm], [ex0, top, zm]], [0, 1, 1], MAT.ROOF,
+      (p) => [p[0] - ex0, slope(eF[0], eF[1]) - slope(p[2], p[1])]);
+    face([[ex0, eB[1], eB[0]], [ex1, eB[1], eB[0]], [ex1, top, zm], [ex0, top, zm]], [0, 1, -1], MAT.ROOF,
+      (p) => [p[0] - ex0, slope(eB[0], eB[1]) - slope(p[2], p[1])]);
+    // forro do beiral visto de baixo
+    b.color = [0.42, 0.31, 0.21];
+    face([[ex0, eF[1] - 0.04, eF[0]], [ex1, eF[1] - 0.04, eF[0]], [ex1, eB[1] - 0.04, eB[0]], [ex0, eB[1] - 0.04, eB[0]]],
+      [0, -1, 0], MAT.WOOD, (p) => [p[0], p[2]]);
+  }
+
+  // Telhado de quatro águas (cumeeira curta em x, tacaniças nas pontas).
+  function roofHip(x0, x1, z0, z1, y, peak, oh, roofColor) {
+    const zm = (z0 + z1) / 2;
+    const half = (z1 - z0) / 2;
+    const s = peak / half;
+    const ex0 = x0 - oh;
+    const ex1 = x1 + oh;
+    const ez0 = z0 - oh;
+    const ez1 = z1 + oh;
+    const ey = y - oh * s;
+    const top = y + peak;
+    const hh = half + oh;
+    let r0 = ex0 + hh;
+    let r1 = ex1 - hh;
+    if (r0 > r1) r0 = r1 = (x0 + x1) / 2;
+    const R0 = [r0, top, zm];
+    const R1 = [r1, top, zm];
+    const sl = Math.hypot(hh, peak + oh * s);
+    b.color = roofColor;
+    const along = (dir) => (p) => [p[0] * dir[1] - p[2] * dir[0], sl * (p[1] - ey) / (top - ey)];
+    face([[ex0, ey, ez1], [ex1, ey, ez1], R1, R0], [0, 1, 1], MAT.ROOF, along([0, 1]));
+    face([[ex1, ey, ez0], [ex0, ey, ez0], R0, R1], [0, 1, -1], MAT.ROOF, along([0, -1]));
+    face([[ex1, ey, ez1], [ex1, ey, ez0], R1], [1, 1, 0], MAT.ROOF, along([1, 0]));
+    face([[ex0, ey, ez0], [ex0, ey, ez1], R0], [-1, 1, 0], MAT.ROOF, along([-1, 0]));
+    b.color = [0.42, 0.31, 0.21];
+    face([[ex0, ey - 0.04, ez1], [ex1, ey - 0.04, ez1], [ex1, ey - 0.04, ez0], [ex0, ey - 0.04, ez0]], [0, -1, 0], MAT.WOOD,
+      (p) => [p[0], p[2]]);
+  }
+
   function house(theta, inland, width, depth, floors, wallColor, roofColor, houseSeed, opts = {}) {
     const [x, z] = at(theta, inland);
     const ang = facingSea(theta);
@@ -105,15 +193,67 @@ export function buildProps(island, seed = 5) {
     const floorY = gMax + 0.35;
     const wallH = floors * 3.1 + 0.3;
     b.setTransform(x, floorY, z, ang);
-    b.color = wallColor;
-    b.aux = houseSeed;
     const x0 = -width / 2;
     const x1 = width / 2;
     const z0 = -depth / 2;
     const z1 = depth / 2;
-    b.box(x0, gMin - floorY - 1.0, z0, x1, wallH, z1, MAT.WALL, { vBase: 0, top: false });
-    const peak = Math.min(depth * 0.32, 3.2);
-    b.gable(x0, x1, z0, z1, wallH, peak, 0.45, MAT.WALL, 0, wallColor, roofColor);
+    const style = opts.style || 'gable';
+    // Paredes cegas (sem janelas) nas laterais das casas geminadas: w >= 2.
+    // +x encosta na casa anterior da fileira, -x na seguinte.
+    const sideAux = opts.joinPrev ? houseSeed + 2 : houseSeed;
+    const leftAux = opts.joinNext ? houseSeed + 2 : houseSeed;
+    const attached = opts.joinPrev || opts.joinNext;
+    b.color = wallColor;
+    wallBox(x0, gMin - floorY - 1.0, z0, x1, wallH, z1, houseSeed, sideAux, false, leftAux);
+    const trim = opts.trim || TRIM_WHITE;
+    const ohSide = attached ? 0.02 : 0.45;
+    let peak = Math.min(depth * 0.32, 3.2);
+    let roofTop = wallH + peak;
+    if (style === 'plat') {
+      // Platibanda: a fachada sobe e esconde o telhado (comum no Nordeste).
+      const plat = 1.0 + rand() * 0.5;
+      peak = Math.min(plat - 0.15, depth * 0.14);
+      b.aux = houseSeed + 2;
+      b.color = wallColor;
+      wallBox(x0, wallH, z1 - 0.22, x1, wallH + plat, z1, houseSeed + 2, houseSeed + 2, true);
+      roofGable(x0, x1, z0, z1 - 0.22, wallH, peak, -0.02, 0.4, attached ? 0 : 0.3, wallColor, roofColor, sideAux, leftAux);
+      b.color = trim;
+      // cimalha no topo, friso na altura do forro e pilastras nas pontas
+      b.box(x0 - 0.06, wallH + plat - 0.04, z1 - 0.3, x1 + 0.06, wallH + plat + 0.12, z1 + 0.14, MAT.PLAIN);
+      b.box(x0, wallH - 0.08, z1, x1, wallH + 0.14, z1 + 0.09, MAT.PLAIN);
+      for (const px of [x0, x1 - 0.3]) b.box(px, 0, z1, px + 0.3, wallH + plat - 0.04, z1 + 0.07, MAT.PLAIN);
+      if (width > 7.5) {
+        const pm = (rand() - 0.5) * 0.4;
+        b.box(pm - 0.6, wallH + plat + 0.12, z1 - 0.2, pm + 0.6, wallH + plat + 0.42, z1 + 0.04, MAT.PLAIN);
+      }
+      roofTop = wallH + plat;
+    } else if (style === 'hip') {
+      roofHip(x0, x1, z0, z1, wallH, peak * 0.85, 0.5, roofColor);
+      b.color = trim;
+      b.box(x0 - 0.05, wallH - 0.2, z1, x1 + 0.05, wallH, z1 + 0.08, MAT.PLAIN);
+      roofTop = wallH + peak * 0.85;
+    } else {
+      roofGable(x0, x1, z0, z1, wallH, peak, 0.45, 0.45, ohSide, wallColor, roofColor, sideAux, leftAux);
+    }
+    if (style !== 'plat') {
+      // cunhais (pilastras de canto) na fachada
+      b.color = trim;
+      for (const px of [x0, x1 - 0.28]) b.box(px, 0, z1, px + 0.28, wallH - 0.02, z1 + 0.06, MAT.PLAIN);
+    }
+    // Caixa d'água azul em cima de uma base de alvenaria.
+    if (opts.tank) {
+      const tx = (rand() - 0.5) * width * 0.4;
+      const tz = z0 + 1.6;
+      const baseTop = roofTop + 0.15;
+      b.color = wallColor;
+      b.aux = houseSeed + 2;
+      b.box(tx - 0.75, wallH - 0.3, tz - 0.75, tx + 0.75, baseTop, tz + 0.75, MAT.WALL, { vBase: 0 });
+      b.color = [0.16, 0.36, 0.62];
+      b.frustum(tx, tz, baseTop, baseTop + 0.85, 0.58, 0.68, 12, MAT.PLAIN);
+      b.color = [0.13, 0.3, 0.55];
+      b.frustum(tx, tz, baseTop + 0.85, baseTop + 0.98, 0.7, 0.5, 12, MAT.PLAIN, true);
+    }
+    b.aux = houseSeed;
     // Varanda na frente (lado do mar): piso de tábuas, esteios e telhadinho.
     if (opts.porch) {
       const pw = width * (0.55 + rand() * 0.3);
@@ -142,35 +282,65 @@ export function buildProps(island, seed = 5) {
       const cz = -depth * 0.12;
       b.aux = 0; // muro de blocos (w = 1 seria pedra solta)
       b.color = [0.7, 0.66, 0.6];
-      b.box(cx - 0.32, wallH - 0.5, cz - 0.32, cx + 0.32, wallH + peak + 0.7, cz + 0.32, MAT.STONE);
+      b.box(cx - 0.32, wallH - 0.5, cz - 0.32, cx + 0.32, roofTop + 0.7, cz + 0.32, MAT.STONE);
       b.color = [0.3, 0.28, 0.26];
-      b.box(cx - 0.38, wallH + peak + 0.7, cz - 0.38, cx + 0.38, wallH + peak + 0.85, cz + 0.38, MAT.STONE);
-      chimneys.push(b.xf([cx, wallH + peak + 0.9, cz]));
+      b.box(cx - 0.38, roofTop + 0.7, cz - 0.38, cx + 0.38, roofTop + 0.85, cz + 0.38, MAT.STONE);
+      chimneys.push(b.xf([cx, roofTop + 0.9, cz]));
     }
     footprints.push([x, z, Math.hypot(width, depth + (opts.porch ? 3.4 : 0)) / 2 + 1.5]);
     b.setTransform();
   }
 
+  // Fileiras: nas duas da frente as casas são geminadas (parede com parede,
+  // de vez em quando um beco); atrás ficam soltas, com quintal entre elas.
+  const hrand = rng(seed + 101);
+  const pickStyle = (ri) => {
+    const r = hrand();
+    if (ri === 0) return r < 0.45 ? 'plat' : (r < 0.6 ? 'hip' : 'gable');
+    if (ri === 1) return r < 0.35 ? 'plat' : (r < 0.55 ? 'hip' : 'gable');
+    return r < 0.12 ? 'plat' : (r < 0.45 ? 'hip' : 'gable');
+  };
   for (let ri = 0; ri < ROWS.length; ri++) {
     const row = ROWS[ri];
+    const attachedRow = ri < 2;
     let t = -row.span;
+    let prevGap = 1; // folga depois da casa anterior (0 = encostada)
     while (t < row.span) {
-      const width = 6.5 + rand() * 3.5;
+      const width = attachedRow ? 5 + rand() * 3.5 : 6.5 + rand() * 3.5;
+      const gap = attachedRow ? (hrand() < 0.12 ? 1.6 : 0) : 1.2 + hrand() * 2.5;
       const theta = BAY_ANGLE + t;
       const r = coast(theta) - row.center;
-      const dt = (width + 1.2) / r;
-      const mid = theta + dt / 2;
+      const dt = (width + gap) / r;
+      const mid = theta + (width / 2) / r;
       const inPlaza = Math.abs(angleDiff(mid, BAY_ANGLE)) < PLAZA.half + 0.02 && row.center < CHURCH_INLAND + 20;
       const blocked = crossStreets.some((c) => arcGap(mid, c, row.center, width / 2 + 2.6));
+      // Existe lugar para outra casa logo depois desta?
+      const nextMid = theta + (width + gap + 3) / r;
+      const nextFree = nextMid < BAY_ANGLE + row.span
+        && !(Math.abs(angleDiff(nextMid, BAY_ANGLE)) < PLAZA.half + 0.02 && row.center < CHURCH_INLAND + 20)
+        && !crossStreets.some((c) => arcGap(nextMid, c, row.center, 5.6));
       if (!inPlaza && !blocked && rand() > 0.04) {
         const floors = ri === 0 ? (rand() < 0.45 ? 2 : 1) : (rand() < 0.25 ? 2 : 1);
         const wall = WALL_COLORS[Math.floor(rand() * WALL_COLORS.length)];
         const roof = ROOF_COLORS[Math.floor(rand() * ROOF_COLORS.length)];
-        const opts = { porch: ri === 0 ? rand() < 0.55 : rand() < 0.2, chimney: rand() < 0.45 };
-        house(mid, row.center, width, row.depth - rand() * 1.2, floors, wall, roof, rand(), opts);
+        const style = pickStyle(ri);
+        const opts = {
+          porch: style !== 'plat' && (ri === 0 ? rand() < 0.55 : rand() < 0.2),
+          chimney: style !== 'plat' && rand() < 0.45,
+          style,
+          joinPrev: attachedRow && prevGap === 0,
+          joinNext: attachedRow && gap === 0 && nextFree,
+          trim: TRIM_COLORS[Math.floor(hrand() * TRIM_COLORS.length)],
+          tank: hrand() < (style === 'plat' ? 0.6 : 0.25),
+        };
+        // Geminadas: fundo igual para a rua ficar alinhada; soltas variam.
+        const depth = attachedRow ? row.depth - 0.4 : row.depth - rand() * 1.2;
+        house(mid, row.center, width, depth, floors, wall, roof, rand(), opts);
         t += dt;
+        prevGap = opts.joinNext ? 0 : 1;
       } else {
         t += blocked ? 0.012 : dt;
+        prevGap = 1;
       }
     }
   }
@@ -193,7 +363,8 @@ export function buildProps(island, seed = 5) {
       const wall = WALL_COLORS[Math.floor(rand() * WALL_COLORS.length)];
       const roof = ROOF_COLORS[Math.floor(rand() * ROOF_COLORS.length)];
       const tw = theta + (rand() - 0.5) * 0.3;
-      house(tw, inland, 6 + rand() * 2.5, 6.5 + rand() * 1.5, 1, wall, roof, rand(), { porch: rand() < 0.6, chimney: rand() < 0.75 });
+      house(tw, inland, 6 + rand() * 2.5, 6.5 + rand() * 1.5, 1, wall, roof, rand(),
+        { porch: rand() < 0.6, chimney: rand() < 0.75, style: hrand() < 0.5 ? 'hip' : 'gable', tank: hrand() < 0.3 });
       yards.push([x, z, facingSea(tw), 8 + rand() * 4, 8 + rand() * 4]);
       sitios++;
     }
@@ -1010,6 +1181,8 @@ export function personGeometry() {
   return g;
 }
 
+const sub3 = (a, c) => [a[0] - c[0], a[1] - c[1], a[2] - c[2]];
+const cross3 = (a, c) => [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
 const subV = (a, c) => [a[0] - c[0], a[1] - c[1], a[2] - c[2]];
 const crossV = (a, c) => [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
 

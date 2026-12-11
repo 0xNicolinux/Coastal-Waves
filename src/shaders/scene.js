@@ -874,20 +874,23 @@ void main() {
     float fv = uv.y - fl * 3.1;
     float cellU = floor(uv.x / 2.7);
     float fu = (fract(uv.x / 2.7) - 0.5) * 2.7;
-    float cellSeed = hash12(vec2(cellU, fl) + seed * 91.0);
+    float wseed = fract(seed);
+    // w >= 2: parede cega (lateral de casa geminada, platibanda, base da caixa d'água)
+    float openings = 1.0 - step(1.5, seed);
+    float cellSeed = hash12(vec2(cellU, fl) + wseed * 91.0);
     bool door = fl < 0.5 && cellSeed < 0.32;
     float halfW = door ? 0.6 : 0.5;
     float y0 = door ? 0.0 : 0.95;
     float y1 = door ? 2.35 : 2.3;
-    float inWin = step(abs(fu), halfW) * step(y0, fv) * step(fv, y1) * step(0.0, uv.y);
+    float inWin = step(abs(fu), halfW) * step(y0, fv) * step(fv, y1) * step(0.0, uv.y) * openings;
     // moldura branca em volta
-    float frame = step(abs(fu), halfW + 0.12) * step(y0 - 0.12, fv) * step(fv, y1 + 0.12) * step(0.0, uv.y) * (1.0 - inWin);
+    float frame = step(abs(fu), halfW + 0.12) * step(y0 - 0.12, fv) * step(fv, y1 + 0.12) * step(0.0, uv.y) * (1.0 - inWin) * openings;
     albedo = mix(albedo, vec3(0.93, 0.92, 0.88), frame);
     // venezianas coloridas ao lado das janelas em algumas casas
-    float shutterColor = hash12(vec2(seed * 17.0, 3.0));
+    float shutterColor = hash12(vec2(wseed * 17.0, 3.0));
     vec3 shutter = mix(vec3(0.12, 0.35, 0.25), vec3(0.15, 0.3, 0.5), step(0.5, shutterColor));
     float shutterMask = step(halfW + 0.12, abs(fu)) * step(abs(fu), halfW + 0.7) * step(y0, fv) * step(fv, y1)
-                      * step(0.4, seed) * (door ? 0.0 : 1.0) * step(0.0, uv.y);
+                      * step(0.4, wseed) * (door ? 0.0 : 1.0) * step(0.0, uv.y) * openings;
     float slats = 0.8 + 0.2 * step(0.5, fract(fv * 9.0));
     albedo = mix(albedo, shutter * slats, shutterMask);
     // barrado mais escuro embaixo
@@ -902,7 +905,7 @@ void main() {
         albedo = vec3(0.04, 0.05, 0.06);
         vec3 R = reflect(-V, N);
         emissive += skyColor(R, 0.0) * 0.25 * (1.0 - u_night * 0.6);
-        float lit = step(hash12(vec2(cellU * 3.1, fl * 7.7) + seed * 53.0), 0.6);
+        float lit = step(hash12(vec2(cellU * 3.1, fl * 7.7) + fract(seed) * 53.0), 0.6);
         float flicker = 0.92 + 0.08 * sin(u_time * 2.0 + cellSeed * 40.0);
         emissive += vec3(1.0, 0.62, 0.3) * 2.2 * lit * u_night * flicker;
         specAmount = 0.5;
