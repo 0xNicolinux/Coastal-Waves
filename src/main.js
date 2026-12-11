@@ -510,6 +510,8 @@ function main() {
     audio.update(dt, {
       surfPan,
       rain: env.u_rain,
+      night: env.u_night,
+      onLand: smoothstep(0, 40, -shoreDist),
       shoreProximity: 1 - smoothstep(20, 400, Math.abs(shoreDist)),
       wind: settings.wind + settings.storm * 6,
       storm: settings.storm,
