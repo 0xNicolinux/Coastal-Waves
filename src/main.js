@@ -183,6 +183,26 @@ function main() {
     return new Mesh(gl, { positions, instances, indices: new Uint16Array([0, 1, 2, 0, 2, 3]) });
   })();
   const lampPos = [island.lighthouse[0], island.lighthouse[1] + props.lampHeight, island.lighthouse[2]];
+  // Postes acesos: só os 24 mais perto da câmera vão para o shader. Os do fim
+  // da lista somem aos poucos conforme a distância, sem acender de repente.
+  const lampCount = props.lamps.length / 3;
+  const lampUniform = new Float32Array(96);
+  const lampOrder = Array.from({ length: lampCount }, (_, i) => i);
+  const lampDist = new Float32Array(lampCount);
+  function pickLamps(eye) {
+    const L = props.lamps;
+    for (let i = 0; i < lampCount; i++) {
+      const dx = L[i * 3] - eye[0], dy = L[i * 3 + 1] - eye[1], dz = L[i * 3 + 2] - eye[2];
+      lampDist[i] = Math.sqrt(dx * dx + dy * dy + dz * dz);
+    }
+    lampOrder.sort((a, b) => lampDist[a] - lampDist[b]);
+    const edge = lampCount > 24 ? lampDist[lampOrder[24]] : Infinity;
+    lampUniform.fill(0);
+    for (let k = 0; k < Math.min(24, lampCount); k++) {
+      const i = lampOrder[k];
+      lampUniform.set([L[i * 3], L[i * 3 + 1], L[i * 3 + 2], Math.min(1, (edge - lampDist[i]) / 12)], k * 4);
+    }
+  }
 
   const post = new PostProcess(gl);
   const skyLut = createRenderTarget(gl, 128, 64, { internalFormat: gl.RGBA16F, type: gl.HALF_FLOAT });
@@ -466,7 +486,9 @@ function main() {
     gl.depthMask(false);
     post.pass(skyLut, progs.skyLut, { u_sunDir: env.u_sunDir });
 
+    pickLamps(camera.eye);
     const common = {
+      u_lamps: lampUniform,
       ...env,
       u_skyLut: skyLut.color,
       u_routes: props.routes,

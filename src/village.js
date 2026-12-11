@@ -62,6 +62,7 @@ export function buildProps(island, seed = 5) {
   const rand = rng(seed);
   const { shape, heightAt, distanceAt } = island;
   const b = new Builder();
+  const lamps = []; // posição no mapa de cada lâmpada (luz pontual à noite)
 
   // Converte (ângulo, metros da praia para dentro) em posição no mapa.
   const coast = (theta) => shape.coastRadius(theta);
@@ -544,6 +545,7 @@ export function buildProps(island, seed = 5) {
           b.box(-0.16, H - 1.38, -1.85, 0.16, H - 1.22, -1.45, MAT.METAL);
           b.color = [0.95, 0.85, 0.65];
           b.box(-0.12, H - 1.42, -1.8, 0.12, H - 1.38, -1.5, MAT.LAMP);
+          lamps.push(b.xf([0, H - 1.5, -1.65]));
         }
         if (prand() < 0.15) {
           b.color = [0.5, 0.52, 0.54];
@@ -664,6 +666,7 @@ export function buildProps(island, seed = 5) {
       b.frustum(1.6, s, deckY, deckY + 4, 0.07, 0.06, 6, MAT.METAL);
       b.color = [0.9, 0.8, 0.6];
       b.box(1.42, deckY + 4, s - 0.18, 1.78, deckY + 4.4, s + 0.18, MAT.LAMP);
+      lamps.push(b.xf([1.6, deckY + 3.9, s]));
       b.color = [0.12, 0.13, 0.14];
     }
     // Caixotes, barris e cestos de peixe espalhados pelo cais.
@@ -864,6 +867,7 @@ export function buildProps(island, seed = 5) {
     b.beam([0, 4.2, 0], [0, 4.35, 0.75], 0.04, 4, MAT.METAL);
     b.color = [0.95, 0.85, 0.6];
     b.box(-0.17, 3.95, 0.6, 0.17, 4.3, 0.95, MAT.LAMP);
+    lamps.push(b.xf([0, 3.85, 0.78]));
     // banco entre um poste e outro
     const [bx, bz] = at(theta + 0.015, 12.9);
     if (rand() < 0.7) {
@@ -1332,6 +1336,7 @@ export function buildProps(island, seed = 5) {
     mask,
     maskRes: res,
     lampHeight,
+    lamps: new Float32Array(lamps.flat()),
     nav,
     houses,
     routes: new Float32Array(Array.from({ length: 16 }, (_, i) => {

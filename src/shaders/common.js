@@ -71,6 +71,7 @@ uniform float u_fogDensity;
 uniform vec3 u_lampPos;      // lâmpada do farol
 uniform vec3 u_beamDir;      // direção horizontal do facho
 uniform float u_beamPower;   // 0 de dia, 1 de noite
+uniform vec4 u_lamps[24];    // postes acesos mais perto da câmera: posição e força
 `;
 
 export const SKY = /* glsl */ `
@@ -243,9 +244,63 @@ vec3 lighthouseLight(vec3 worldPos, vec3 n) {
   float ndl = max(dot(n, -dir), 0.0) * 0.7 + 0.3;
   return vec3(1.0, 0.88, 0.62) * beam * falloff * ndl * u_beamPower * 2.5;
 }
+
+// GGX para as lâmpadas (o ggxSpec dos materiais vem depois neste arquivo).
+float lampSpec(vec3 N, vec3 V, vec3 L, float rough, float f0) {
+  vec3 H = normalize(V + L);
+  float ndl = max(dot(N, L), 0.0);
+  float ndv = max(dot(N, V), 1e-3);
+  float ndh = max(dot(N, H), 0.0);
+  float a2 = rough * rough * rough * rough;
+  float d = ndh * ndh * (a2 - 1.0) + 1.0;
+  float k = rough * rough * 0.5;
+  float vis = 1.0 / ((ndl * (1.0 - k) + k) * (ndv * (1.0 - k) + k));
+  float F = f0 + (1.0 - f0) * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+  return min(a2 / (3.14159265 * d * d) * vis * F * 0.25 * ndl, 8.0);
+}
+// Postes da vila à noite: luzes pontuais com queda pelo inverso do quadrado e
+// uma janela suave no raio de 18 m, como nos motores atuais. A cúpula da
+// luminária joga a luz para baixo. O brilho GGX faz o reflexo alongado das
+// lâmpadas no chão molhado. Devolve a luz já multiplicada pela cor da
+// superfície (albedo) mais o brilho.
+vec3 streetLights(vec3 p, vec3 N, vec3 V, float rough, vec3 albedo) {
+  if (u_night <= 0.01) return vec3(0.0);
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 24; i++) {
+    vec4 L = u_lamps[i];
+    if (L.w <= 0.0) continue;
+    vec3 d = L.xyz - p;
+    float d2 = dot(d, d);
+    if (d2 > 324.0) continue;
+    vec3 l = d * inversesqrt(max(d2, 1e-4));
+    float win = 1.0 - (d2 * d2) / (324.0 * 324.0);
+    float att = win * win / (d2 + 1.0);
+    float down = mix(0.12, 1.0, smoothstep(-0.25, 0.35, l.y));
+    vec3 rad = vec3(1.0, 0.68, 0.38) * 9.0 * L.w * att * down;
+    sum += rad * (albedo * max(dot(N, l), 0.0) + lampSpec(N, V, l, rough, 0.04));
+  }
+  return sum * u_night;
+}
+// Reflexo das lâmpadas na água: sem janela de raio, porque o ponto da água
+// que espelha a lâmpada pode estar longe dela. Faixas douradas que tremem
+// com as ondas, como no cais à noite.
+vec3 lampGlints(vec3 p, vec3 N, vec3 V) {
+  if (u_night <= 0.01) return vec3(0.0);
+  vec3 sum = vec3(0.0);
+  for (int i = 0; i < 24; i++) {
+    vec4 L = u_lamps[i];
+    if (L.w <= 0.0) continue;
+    vec3 d = L.xyz - p;
+    float d2 = dot(d, d);
+    if (d2 > 40000.0) continue;
+    vec3 l = d * inversesqrt(max(d2, 1e-4));
+    sum += vec3(1.0, 0.68, 0.38) * 9.0 * L.w / (d2 + 1.0) * lampSpec(N, V, l, 0.14, 0.02);
+  }
+  return sum * u_night;
+}
 `;
 
-// Sombras do sol a partir do mapa de profundidade, com filtro 3×3.
+// Sombras do sol a partir do mapa de profundidade, com filtro em disco.
 export const SHADOW = /* glsl */ `
 uniform highp sampler2DShadow u_shadowMap;
 uniform mat4 u_lightViewProj;
@@ -258,13 +313,24 @@ float sunShadow(vec3 p, vec3 n) {
   vec3 s = lp.xyz / lp.w * 0.5 + 0.5;
   if (s.x <= 0.0 || s.y <= 0.0 || s.x >= 1.0 || s.y >= 1.0 || s.z >= 1.0) return 1.0;
   float texel = 1.0 / u_shadowSize;
+  // 12 amostras num disco de Vogel girado por um ruído de gradiente por pixel
+  // (o mesmo truque dos motores atuais): a borda da sombra fica macia e sem os
+  // degraus quadrados do filtro em grade. Cada amostra já compara 2×2 no
+  // hardware.
+  float rot = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) * 6.2831853;
+  float cr = cos(rot), sr = sin(rot);
   float sum = 0.0;
-  for (int j = -1; j <= 1; j++) {
-    for (int i = -1; i <= 1; i++) {
-      sum += texture(u_shadowMap, vec3(s.xy + vec2(float(i), float(j)) * texel * 1.25, s.z - 0.0004));
-    }
+  for (int i = 0; i < 12; i++) {
+    float r = sqrt((float(i) + 0.5) / 12.0) * 1.9;
+    float a = float(i) * 2.3999632;
+    vec2 o = vec2(cos(a), sin(a)) * r;
+    o = vec2(o.x * cr - o.y * sr, o.x * sr + o.y * cr);
+    sum += texture(u_shadowMap, vec3(s.xy + o * texel, s.z - 0.0004));
   }
-  return sum / 9.0;
+  // Perto da borda do mapa de sombras a sombra some aos poucos, sem corte reto.
+  vec2 e = min(s.xy, 1.0 - s.xy);
+  float edge = smoothstep(0.0, 0.04, min(e.x, e.y));
+  return mix(1.0, sum / 12.0, edge);
 }
 `;
 

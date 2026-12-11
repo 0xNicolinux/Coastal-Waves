@@ -619,6 +619,8 @@ void main() {
 
   // Facho do farol sobre o mar.
   col += lighthouseLight(v_world, N) * (0.2 + fresnel);
+  // Lâmpadas do cais e da orla refletidas nas ondas.
+  col += lampGlints(v_world, N, V) * 6.0;
 
   // Espuma por cima de tudo.
   vec3 foamCol = vec3(0.9) * (u_sunColor * max(u_sunDir.y, 0.0) * (0.3 + 0.7 * shadow) + u_ambient * 1.4)
@@ -939,6 +941,7 @@ void main() {
     col += env * envBRDFApprox(0.04, rough, max(dot(N, V), 1e-3)) * occl * ao * mix(0.35, 1.0, shadow);
   }
   col += albedo * lighthouseLight(v_world, N);
+  col += streetLights(v_world, N, V, rough, albedo) * occl;
   // Luz das janelas no chão perto das casas, à noite.
   col += albedo * vec3(1.0, 0.62, 0.3) * mask.a * u_night * 0.12;
 
@@ -1481,6 +1484,7 @@ void main() {
     float specOcc = occl * min(ao, 1.0) * mix(0.35, 1.0, shadow);
     float foliage = (v_mat == 11 || v_mat == 13) ? 0.3 : 1.0;
     col += env * envBRDFApprox(0.04, rr, max(dot(N, V), 1e-3)) * specOcc * foliage;
+    col += streetLights(v_world, N, V, rr, albedo) * occl;
   }
   // Luz atravessando folhas contra o sol.
   float back = pow(max(dot(-V, u_sunDir), 0.0), 3.0) * 0.7 + max(dot(-N, u_sunDir), 0.0) * 0.3;
@@ -1944,6 +1948,7 @@ void main() {
   vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.6 + 0.4 * N.y));
   col += u_sunColor * pow(max(dot(N, H), 0.0), 24.0) * spec * shadow * ndl;
   col += albedo * lighthouseLight(v_world, N);
+  col += streetLights(v_world, N, V, 0.6, albedo);
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));
 }
@@ -2179,6 +2184,7 @@ void main() {
   vec3 col = albedo * (u_sunColor * ndl * shadow + u_ambient * (0.65 + 0.35 * N.y) + u_ambient * rim);
   col += u_sunColor * pow(max(dot(N, H), 0.0), 32.0) * (0.06 + u_rain * 0.3) * shadow * ndl;
   col += albedo * lighthouseLight(v_world, N);
+  col += streetLights(v_world, N, V, mix(0.6, 0.3, u_rain), albedo);
   col = applyFog(col, v_world);
   o_color = vec4(col, length(u_cameraPos - v_world));
 }
