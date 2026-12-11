@@ -467,10 +467,10 @@ out vec4 o_color;
 ${SKY}
 
 // Escala (metros por repetição) e profundidade do relevo (em uv) de cada chão.
-const float SAND_SCALE = 3.0;
-const float GRASS_SCALE = 3.0;
+const float SAND_SCALE = 1.8;  // ondinhas de ~20 cm
+const float GRASS_SCALE = 2.0;
 const float ROCK_SCALE = 5.0;
-const float DIRT_SCALE = 3.0;
+const float DIRT_SCALE = 2.5;
 const float PAVE_SCALE = 2.5;
 
 // Uma camada de chão já com relevo: soma cor, relevo e extra com o peso w.
@@ -575,7 +575,7 @@ void main() {
     float wMax = max(max(max(wSand, wGrass), max(wRock, wDirt)), wPave);
     int dom = 1;
     float domScale = SAND_SCALE;
-    float domDepth = 0.006;
+    float domDepth = 0.01;
     if (wGrass == wMax) { dom = 0; domScale = GRASS_SCALE; domDepth = 0.008; }
     else if (wRock == wMax) { dom = 2; domScale = ROCK_SCALE; domDepth = 0.03; }
     else if (wDirt == wMax) { dom = 4; domScale = DIRT_SCALE; domDepth = 0.012; }
@@ -913,7 +913,8 @@ void main() {
   } else if (v_mat == 2) {
     // Telha de barro: foto, se houver, ou fileiras desenhadas por código.
     if (texOn(6)) {
-      Relief r = relief(6, uv / 1.6, N, v_world, V, 0.03, pomFade);
+      // ~12 telhas de 18 cm por repetição
+      Relief r = relief(6, uv / 2.2, N, v_world, V, 0.022, pomFade);
       albedo = reliefTint(6, r, albedo) * cavity(r.ex.r);
       albedo = mix(albedo, vec3(0.2, 0.22, 0.14), smoothstep(0.6, 0.85, fbm3(v_world.xz * 0.6)) * 0.25);
       N = reliefNormal(6, r, 1.4);
@@ -950,9 +951,17 @@ void main() {
     specAmount = 0.35;
     gloss = 60.0;
   } else if (v_mat == 6) {
-    if (texOn(10)) {
-      // Base do farol: muro de blocos de pedra.
-      Relief r = relief(10, planarUV(v_world, N) / 3.0, N, v_world, V, 0.012, pomFade);
+    if (seed > 0.5 && texOn(2)) {
+      // Pedra solta (w = 1): a mesma rocha das encostas, em blocos de ~70 cm.
+      Relief r = relief(2, planarUV(v_world, N) / 2.2, N, v_world, V, 0.02, pomFade);
+      albedo = reliefTint(2, r, albedo) * cavity(r.ex.r);
+      N = reliefNormal(2, r, 1.3);
+      pomShadow = r.shadow;
+      occl = r.ex.g;
+      rough = r.ex.b;
+    } else if (texOn(10)) {
+      // Base do farol e chaminés: muro de blocos de ~30 cm (6 por fiada).
+      Relief r = relief(10, planarUV(v_world, N) / 1.8, N, v_world, V, 0.016, pomFade);
       albedo = reliefTint(10, r, albedo) * cavity(r.ex.r);
       N = reliefNormal(10, r, 1.4);
       pomShadow = r.shadow;
@@ -989,7 +998,8 @@ void main() {
     gloss = 30.0;
   } else if (v_mat == 9) {
     if (texOn(8)) {
-      Relief r = relief(8, vec2(uv.x, uv.y * 0.8), N, v_world, V, 0.02, pomFade);
+      // casca com sulcos de ~10 cm (u dá a volta do tronco em metros)
+      Relief r = relief(8, vec2(uv.x / 0.6, uv.y / 0.75), N, v_world, V, 0.025, pomFade);
       albedo = reliefTint(8, r, albedo) * cavity(r.ex.r);
       N = reliefNormal(8, r, 1.5);
       pomShadow = r.shadow;
@@ -1034,7 +1044,7 @@ void main() {
     // Vela de pano: dois lados e deixa passar um pouco de luz.
     twoSided = true;
     translucency = 0.45;
-    if (texOn(9)) albedo = texTint(9, planarUV(v_rest, N) / 1.4, albedo);
+    if (texOn(9)) albedo = texTint(9, planarUV(v_rest, N) / 0.7, albedo);
     else albedo *= 0.9 + 0.1 * vnoise(v_rest.xy * 3.0 + v_rest.zz);
     specAmount = 0.03;
   }

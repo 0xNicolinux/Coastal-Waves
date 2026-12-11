@@ -140,6 +140,7 @@ export function buildProps(island, seed = 5) {
     if (opts.chimney) {
       const cx = (rand() < 0.5 ? -1 : 1) * width * (0.18 + rand() * 0.15);
       const cz = -depth * 0.12;
+      b.aux = 0; // muro de blocos (w = 1 seria pedra solta)
       b.color = [0.7, 0.66, 0.6];
       b.box(cx - 0.32, wallH - 0.5, cz - 0.32, cx + 0.32, wallH + peak + 0.7, cz + 0.32, MAT.STONE);
       b.color = [0.3, 0.28, 0.26];
@@ -1182,7 +1183,7 @@ function addBush(b, x, y, z, rand) {
 // Pedra: meia esfera achatada e deformada, meio enterrada.
 function addRock(b, x, y, z, size, rand) {
   b.setTransform(x, y - size * 0.25, z, rand() * 6.28);
-  b.aux = 0;
+  b.aux = 1; // pedra solta: o shader usa a textura de rocha
   const g = 0.45 + rand() * 0.15;
   b.color = [g, g * 0.97, g * 0.92];
   const first = b.p.length;
@@ -1201,5 +1202,6 @@ function addRock(b, x, y, z, size, rand) {
     b.p[i + 1] = y - size * 0.25 + dy * sy * f;
     b.p[i + 2] = z + dz * f;
   }
+  b.aux = 0;
   b.setTransform();
 }
