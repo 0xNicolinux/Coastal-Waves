@@ -415,6 +415,19 @@ void main() {
   float hz = shoreWave(xz + vec2(0.0, e), u_time).y;
   slope += vec2(hx - hc, hz - hc) / e;
 
+  // Marolinhas de vento (ondas capilares) bem de perto, arrastadas pelo vento.
+  if (camDist < 70.0) {
+    float cf = (1.0 - smoothstep(25.0, 70.0, camDist)) * clamp(u_windSpeed / 10.0, 0.25, 1.4) * (1.0 - u_rain * 0.5);
+    vec2 wd = u_windDir * u_time;
+    vec2 p1 = xz * 2.6 + wd * 0.9;
+    vec2 p2 = mat2(0.8, -0.6, 0.6, 0.8) * xz * 6.3 + wd * 1.7;
+    float n1 = vnoise(p1);
+    float n2 = vnoise(p2);
+    vec2 g = vec2(vnoise(p1 + vec2(0.07, 0.0)) - n1, vnoise(p1 + vec2(0.0, 0.07)) - n1) / 0.07 * 2.6
+           + vec2(vnoise(p2 + vec2(0.07, 0.0)) - n2, vnoise(p2 + vec2(0.0, 0.07)) - n2) / 0.07 * 6.3 * 0.45;
+    slope += g * 0.006 * cf;
+  }
+
   // Esteira dos barcos.
   vec3 wake = camDist < 900.0 ? boatWakes(xz) : vec3(0.0);
   slope += wake.yz;
@@ -493,10 +506,24 @@ void main() {
   vec3 col = mix(water, reflection, fresnel);
 
   // Brilho do sol e da lua na água.
+  // Brilho do sol com microfacetas (GGX + Smith + Fresnel no meio-vetor). Ao longe
+  // as ondinhas que a malha não mostra viram rugosidade: o caminho de brilho alarga
+  // em vez de cintilar.
   vec3 H = normalize(V + u_sunDir);
-  float rough = mix(0.07, 0.22, u_storm);
-  float spec = pow(max(dot(N, H), 0.0), 2.0 / (rough * rough)) * (1.0 / (rough * 3.0));
-  col += u_sunColor * spec * fresnel * 7.0 * step(0.0, u_sunDir.y) * shadow;
+  float rough0 = mix(0.08, 0.22, u_storm);
+  float rough = sqrt(rough0 * rough0 + min(camDist * 3.5e-5, 0.07));
+  float a2 = rough * rough * rough * rough;
+  float NdH = max(dot(N, H), 0.0);
+  float NdL = max(dot(N, u_sunDir), 0.0);
+  float NdVs = max(NdV, 1e-3);
+  float dd = NdH * NdH * (a2 - 1.0) + 1.0;
+  float D = a2 / (3.14159265 * dd * dd);
+  float kG = rough * rough * 0.5;
+  float G = NdL / (NdL * (1.0 - kG) + kG) * NdVs / (NdVs * (1.0 - kG) + kG);
+  float Fh = 0.02 + 0.98 * pow(1.0 - max(dot(V, H), 0.0), 5.0);
+  // teto nas faíscas para não piscar com o bloom
+  float spec = min(D * G * Fh / (4.0 * NdVs + 1e-4), 20.0);
+  col += u_sunColor * spec * 1.6 * step(0.0, u_sunDir.y) * shadow;
   vec3 Hm = normalize(V + u_moonDir);
   float night = 1.0 - smoothstep(-0.2, 0.05, u_sunDir.y);
   col += vec3(0.5, 0.55, 0.7) * pow(max(dot(N, Hm), 0.0), 300.0) * night * (1.0 - u_storm) * 1.5;
@@ -557,6 +584,39 @@ float grassBare(vec2 xz) {
 }
 `;
 
+// Cáusticas: a rede de linhas de luz que as ondas desenham no fundo. Duas
+// camadas de células que se mexem; a luz junta onde as bordas se cruzam.
+const CAUSTICS = `
+float causticLayer(vec2 p, float t) {
+  vec2 c = floor(p);
+  vec2 f = fract(p);
+  float f1 = 8.0;
+  float f2 = 8.0;
+  for (int j = -1; j <= 1; j++) {
+    for (int i = -1; i <= 1; i++) {
+      vec2 o = vec2(float(i), float(j));
+      vec2 h = hash22(c + o);
+      vec2 r = o + 0.5 + 0.42 * sin(t * (0.6 + 0.5 * h) + 6.2831 * h) - f;
+      float d = dot(r, r);
+      if (d < f1) {
+        f2 = f1;
+        f1 = d;
+      } else if (d < f2) {
+        f2 = d;
+      }
+    }
+  }
+  return sqrt(f2) - sqrt(f1);
+}
+float causticNet(vec2 p, float t) {
+  vec2 w = vec2(vnoise(p * 0.7 + t * 0.15), vnoise(p * 0.7 - t * 0.13 + 4.1));
+  float a = causticLayer(p + w, t);
+  float b = causticLayer(p * 1.6 - w * 1.3 + 7.7, t * 1.3);
+  // linhas finas da primeira camada, mais fortes onde cruzam a segunda
+  return exp(-a * 11.0) * (0.5 + 1.6 * exp(-b * 7.0)) + exp(-b * 16.0) * 0.35;
+}
+`;
+
 export const TERRAIN_FS = `${HEADER}
 ${ENV_UNIFORMS}
 ${NOISE}
@@ -565,6 +625,7 @@ ${SHADOW}
 ${MATERIAL_TEXTURES}
 ${CLOUDS}
 ${GRASS_FIELD}
+${CAUSTICS}
 uniform sampler2D u_groundMask; // r: calçamento, g: trilha, a: perto de casas
 uniform float u_grassRadius;    // até onde há folhas de grama de verdade
 uniform float u_grassNear;      // até onde vai o anel denso de folhas
@@ -796,10 +857,20 @@ void main() {
   float under = 1.0 - smoothstep(-0.6, 0.2, h);
   if (under > 0.0) {
     float depth = max(-h, 0.0);
-    vec2 cp = xz * 0.25;
-    float caustic = pow(1.0 - abs(sin(cp.x + sin(cp.y * 1.3 + u_time * 0.9) * 1.2 + u_time * 0.4)
-                       * sin(cp.y + sin(cp.x * 1.1 - u_time * 0.7) * 1.2)), 6.0);
-    col += albedo * u_sunColor * caustic * under * exp(-depth * 0.12) * max(u_sunDir.y, 0.0) * shadow * 1.6;
+    // A luz entra pela superfície inclinada do sol: quanto mais fundo, mais desloca.
+    vec2 cp = (xz + u_sunDir.xz / max(u_sunDir.y, 0.2) * depth) * 0.32;
+    float cd = length(v_world - u_cameraPos);
+    vec3 caustic;
+    if (cd < 70.0) {
+      // separação de cor: cada canal refrata um tiquinho diferente
+      vec2 cs = u_sunDir.xz * 0.012 * (1.0 + depth * 0.4);
+      caustic = vec3(causticNet(cp - cs, u_time), causticNet(cp, u_time), causticNet(cp + cs, u_time));
+    } else {
+      caustic = vec3(causticNet(cp, u_time));
+    }
+    // fica borrada e fraca no fundo, e some no raso onde a onda arrebenta
+    caustic *= exp(-depth * 0.1) * smoothstep(0.0, 0.5, depth) * (1.0 - swash);
+    col += albedo * u_sunColor * caustic * under * max(u_sunDir.y, 0.0) * shadow * 3.4;
   }
   col = mix(col, vec3(0.9) * (u_sunColor * max(u_sunDir.y, 0.0) + u_ambient * 1.4), swash * (1.0 - under));
 
