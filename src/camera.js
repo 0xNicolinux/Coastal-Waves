@@ -54,11 +54,17 @@ export class OrbitCamera {
         const [a, b] = [...this.pointers.values()];
         const dist = Math.hypot(a.x - b.x, a.y - b.y);
         const mid = [(a.x + b.x) / 2, (a.y + b.y) / 2];
+        // Ângulo entre os dois dedos: torcer gira a câmera.
+        const ang = Math.atan2(b.y - a.y, b.x - a.x);
         if (this.lastPinch) {
           this.zoom(this.lastPinch.dist / Math.max(dist, 1));
           this.pan(mid[0] - this.lastPinch.mid[0], mid[1] - this.lastPinch.mid[1]);
+          let twist = ang - this.lastPinch.ang;
+          if (twist > Math.PI) twist -= 2 * Math.PI;
+          if (twist < -Math.PI) twist += 2 * Math.PI;
+          this.goal.yaw -= twist;
         }
-        this.lastPinch = { dist, mid };
+        this.lastPinch = { dist, mid, ang };
       }
     });
     const end = (e) => {
@@ -94,6 +100,34 @@ export class OrbitCamera {
       this.keys.delete(e.key.toLowerCase());
     });
     window.addEventListener('blur', () => { this.keys.clear(); this.shiftHeld = false; });
+  }
+
+  // Controle de videogame: analógico esquerdo anda, direito gira,
+  // gatilhos aproximam e afastam, L1 e R1 giram em passos.
+  gamepad(dt) {
+    const nav = globalThis.navigator;
+    const pads = nav && nav.getGamepads ? nav.getGamepads() : [];
+    for (const pad of pads) {
+      if (!pad || !pad.connected || pad.axes.length < 4) continue;
+      // Zona morta radial, com resposta quadrática para precisão fina.
+      const stick = (x, y) => {
+        const m = Math.hypot(x, y);
+        if (m < 0.15) return [0, 0];
+        const k = ((m - 0.15) / 0.85) ** 2 / m;
+        return [x * k, y * k];
+      };
+      const [lx, ly] = stick(pad.axes[0], pad.axes[1]);
+      const [rx, ry] = stick(pad.axes[2], pad.axes[3]);
+      const btn = (i) => (pad.buttons[i] ? pad.buttons[i].value : 0);
+      const boost = btn(10) > 0.5 ? 3 : 1; // apertar o analógico esquerdo corre
+      const speed = 900 * dt * boost;
+      if (lx || ly) this.pan(-lx * speed, -ly * speed);
+      if (rx || ry) this.rotate(-rx * 450 * dt, ry * 350 * dt);
+      const zoom = btn(7) - btn(6);
+      if (zoom) this.zoom(Math.exp(-zoom * dt * 1.4));
+      const turn = btn(5) - btn(4);
+      if (turn) this.goal.yaw -= turn * dt * 1.2;
+    }
   }
 
   // Raio da tela até o chão ou o mar; devolve o ponto ou null.
@@ -187,6 +221,8 @@ export class OrbitCamera {
     if (k.has('e')) g.yaw -= dt * 0.8 * fast;
     if (k.has('r')) this.zoom(Math.exp(-dt * 1.2 * fast));
     if (k.has('f')) this.zoom(Math.exp(dt * 1.2 * fast));
+
+    this.gamepad(dt);
 
     // Inércia do gesto, que perde força em menos de meio segundo.
     const sp = this.spin;
